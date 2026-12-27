@@ -15,7 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.weight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,12 +38,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lingmou.aicamera.ui.theme.LingmouTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { LingmouTheme { CameraShell() } }
+        setContent {
+            LingmouTheme {
+                CameraShell()
+            }
+        }
     }
 }
 
@@ -50,41 +57,107 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CameraShell() {
     val context = LocalContext.current
-    var hasCameraPermission by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    fun cameraPermissionGranted() = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.CAMERA,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    var hasCameraPermission by remember { mutableStateOf(cameraPermissionGranted()) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val granted = cameraPermissionGranted()
+        if (granted != hasCameraPermission) {
+            hasCameraPermission = granted
+            statusMessage = null
+        }
     }
-    var permissionResult by remember { mutableStateOf<String?>(null) }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
         hasCameraPermission = granted
-        permissionResult = if (granted) "相机权限已获得，P3 将接入 Camera2 预览。" else "未获得相机权限，当前保留传统降级入口。"
+        statusMessage = if (granted) {
+            "相机权限已获得，P3 将接入 Camera2 预览。"
+        } else {
+            context.getString(R.string.camera_permission_rationale)
+        }
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("灵眸相机", fontWeight = FontWeight.SemiBold) }) }) { padding ->
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "灵眸相机",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+            )
+        },
+    ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp, vertical = 16.dp).testTag("camera-shell"),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .testTag("camera-shell"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("LINGMOU AI CAMERA", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Text("先理解画面，再决定怎么拍。", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(
+                text = "LINGMOU AI CAMERA",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "先理解画面，再决定怎么拍。",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("P1 基础工程已就绪", fontWeight = FontWeight.SemiBold)
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("P1 基础工程 · 尚未开放拍摄", fontWeight = FontWeight.SemiBold)
                     Text("相机引擎：P3 接入 Camera2")
                     Text("AI 分析：P4 接入本地视觉分析")
-                    Text("当前状态：${if (hasCameraPermission) "可继续接入取景" else "等待相机权限"}")
+                    Text(if (hasCameraPermission) "已获得相机权限" else "等待相机权限")
                 }
             }
-            Spacer(modifier = Modifier.weight(1f))
-            if (permissionResult != null) Text(permissionResult.orEmpty(), style = MaterialTheme.typography.bodyMedium)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(modifier = Modifier.weight(1f), onClick = {
-                    if (hasCameraPermission) permissionResult = "相机基础入口已准备，等待 P3 Camera2 会话。"
-                    else permissionLauncher.launch(Manifest.permission.CAMERA)
-                }) { Text(if (hasCameraPermission) "准备取景" else "授予相机权限") }
-                OutlinedButton(modifier = Modifier.weight(1f), onClick = { permissionResult = "AI 异常时将保留传统相机降级模式。" }) {
+
+            statusMessage?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (hasCameraPermission) {
+                            statusMessage = "相机权限已获得，P3 将接入 Camera2 预览。"
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                ) {
+                    Text(if (hasCameraPermission) "查看权限状态" else "授予相机权限")
+                }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = { statusMessage = "AI 异常时将保留传统相机降级模式。" },
+                ) {
                     Text("查看降级策略")
                 }
             }

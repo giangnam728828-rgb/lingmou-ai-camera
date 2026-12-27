@@ -1,3 +1,6 @@
 <resources>
-    <style name="Theme.LingmouAiCamera" parent="android:style/Theme.DeviceDefault.DayNight.NoActionBar" />
+    <style name="Theme.LingmouAiCamera" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
 </resources>

@@ -25,5 +25,9 @@ jobs:
           java-version: "17"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Run unit tests, lint, and debug build
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace --no-daemon
+      - name: Verify Gradle Wrapper
+        run: |
+          test -s gradle/wrapper/gradle-wrapper.jar
+          ./gradlew --version | grep -Fx 'Gradle 8.9'
+      - name: Run unit tests and lint, build debug and test APKs
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --stacktrace --no-daemon

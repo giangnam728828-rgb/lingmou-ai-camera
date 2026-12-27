@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">灵眸相机</string>
-    <string name="camera_permission_rationale">灵眸相机需要相机权限来建立自己的取景和拍摄流程。</string>
+    <string name="camera_permission_rationale">未获得相机权限。取景和拍摄需要此权限，你可以稍后在系统设置中授权。</string>
 </resources>
