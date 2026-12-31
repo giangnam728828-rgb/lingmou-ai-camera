@@ -57,20 +57,31 @@ data class AffineMatrix(
  * Unified preview transform for Camera2 + TextureView, shared by display rendering and touch
  * focus mapping.
  *
- * Important platform behavior (Android Camera2 on TextureView):
- * - The platform already rotates preview output buffers by SENSOR_ORIENTATION to match the device's
- *   natural orientation. That platform-aligned image is called "source" here with dimensions
- *   sourceWidth x sourceHeight (swapped vs raw buffer when sensorOrientation is 90/270).
- * - TextureView does NOT compensate for Display Rotation. The app must rotate the source by
- *   -displayRotation degrees (counter-clockwise by displayRotation) around the view center.
+ * Platform behavior (Android Camera2 on TextureView):
+ * - Surface/TextureView apply the camera transform carried by the stream: the raw buffer is rotated
+ *   clockwise by SENSOR_ORIENTATION to the device natural orientation. That platform-aligned image
+ *   is called "source" (dimensions sourceWidth x sourceHeight, swapped vs raw buffer when
+ *   sensorOrientation is 90/270).
+ * - Camera2 OutputConfiguration defaults to MIRROR_MODE_AUTO: for a front-facing camera the camera
+ *   transform additionally mirrors the source horizontally in natural orientation (after the sensor
+ *   rotation). SurfaceView/TextureView apply this automatically via the SurfaceTexture transform.
+ *   Consequently the app must NOT mirror front preview again; doing so would cancel the platform
+ *   mirror (double mirror) and desynchronise touch mapping from what is actually displayed.
+ * - TextureView does NOT compensate for Display Rotation. The app rotates the source by
+ *   -displayRotation degrees (display compensation) around the view center. Mirroring already lives
+ *   in the source, so the app's display transform is identical for front and back.
  * - Default TextureView stretches the source to fill the view; [textureViewMatrix] corrects that
- *   with a uniform center-crop scale before display-rotation compensation.
- * - Front camera preview is mirrored horizontally in display space after rotation.
+ *   with a uniform center-crop scale/rotation.
  *
  * Coordinate spaces:
  * - buffer: raw camera buffer pixels (bufferWidth x bufferHeight, sensor orientation).
- * - source: platform sensor-aligned pixels (sourceWidth x sourceHeight, natural orientation).
- * - view: TextureView pixels after scale/rotation/mirror.
+ * - source: platform-aligned pixels in natural orientation (sourceWidth x sourceHeight); already
+ *   horizontally mirrored for front cameras.
+ * - view: TextureView pixels after app scale/rotation.
+ *
+ * Forward: view = sourceToView(source(buffer)).
+ * Inverse (touch focus): view -> source (viewToSource) -> buffer (inverse of bufferToSource,
+ * including the platform front mirror) -> sensor active array.
  */
 data class PreviewTransform(
     val sensorOrientationDegrees: Int,
@@ -141,16 +152,17 @@ object PreviewTransformCalculator {
     fun displayCompensationDegrees(displayRotationDegrees: Int): Int =
         normalizeDegrees(-normalizeDegrees(displayRotationDegrees))
 
-    /** Overall raw-buffer-to-display rotation (excluding front mirror): sensor - display. */
+    /**
+     * Overall raw-buffer-to-display clockwise rotation excluding reflections: sensor - display.
+     * This is identical for front and back cameras: the platform applies sensor rotation for both,
+     * and the front difference is a reflection (see [bufferToSourceMatrix]), not an extra rotation.
+     */
     fun relativeRotationDegrees(
         sensorOrientation: Int,
         displayRotationDegrees: Int,
-        frontFacing: Boolean,
     ): Int {
         val sensor = normalizeDegrees(sensorOrientation)
         val display = normalizeDegrees(displayRotationDegrees)
-        // Front preview uses the same platform sensor rotation before display compensation; the
-        // front difference is a horizontal mirror in display space, not an extra rotation.
         return normalizeDegrees(sensor - display)
     }
 
@@ -169,11 +181,19 @@ object PreviewTransformCalculator {
     }
 
     /**
-     * Platform rotation that maps raw buffer pixels to natural-orientation source pixels
-     * (clockwise rotation by sensorOrientation).
+     * Platform transform that maps raw buffer pixels to natural-orientation source pixels:
+     * clockwise rotation by sensorOrientation, then (for front cameras, MIRROR_MODE_AUTO) a
+     * horizontal mirror in natural orientation (x -> sourceWidth - x).
      */
-    fun bufferToSourceMatrix(bufferWidth: Int, bufferHeight: Int, sensorOrientationDegrees: Int): AffineMatrix {
-        return when (normalizeDegrees(sensorOrientationDegrees)) {
+    fun bufferToSourceMatrix(
+        bufferWidth: Int,
+        bufferHeight: Int,
+        sensorOrientationDegrees: Int,
+        frontFacing: Boolean,
+    ): AffineMatrix {
+        val sensor = normalizeDegrees(sensorOrientationDegrees)
+        val sourceW = if (sensor % 180 != 0) bufferHeight else bufferWidth
+        val rotation = when (sensor) {
             90 -> AffineMatrix(
                 scaleX = 0f,
                 skewX = -1f,
@@ -200,6 +220,10 @@ object PreviewTransformCalculator {
             )
             else -> AffineMatrix(1f, 0f, 0f, 0f, 1f, 0f)
         }
+        if (!frontFacing) return rotation
+        // Mirror in natural-orientation source space, after the platform sensor rotation.
+        val horizontalMirror = AffineMatrix(-1f, 0f, sourceW.toFloat(), 0f, 1f, 0f)
+        return rotation.compose(horizontalMirror)
     }
 
     /**
@@ -231,21 +255,21 @@ object PreviewTransformCalculator {
         )
 
         val (cosC, sinC) = cosSin(displayComp)
-        val mirror = if (frontFacing) -1f else 1f
+        // No app-side mirror: the platform camera transform already mirrors front preview.
         val toOrigin = AffineMatrix(1f, 0f, -sourceW / 2f, 0f, 1f, -sourceH / 2f)
-        val rotateScaleMirror = AffineMatrix(
-            scaleX = mirror * scale * cosC,
-            skewX = -mirror * scale * sinC,
+        val rotateScale = AffineMatrix(
+            scaleX = scale * cosC,
+            skewX = -scale * sinC,
             translateX = 0f,
             skewY = scale * sinC,
             scaleY = scale * cosC,
             translateY = 0f,
         )
         val toCenter = AffineMatrix(1f, 0f, viewWidth / 2f, 0f, 1f, viewHeight / 2f)
-        val sourceToView = toOrigin.compose(rotateScaleMirror).compose(toCenter)
+        val sourceToView = toOrigin.compose(rotateScale).compose(toCenter)
         val viewToSource = sourceToView.inverse() ?: return null
 
-        val bufferToSource = bufferToSourceMatrix(bufferWidth, bufferHeight, sensor)
+        val bufferToSource = bufferToSourceMatrix(bufferWidth, bufferHeight, sensor, frontFacing)
         val sourceToBuffer = bufferToSource.inverse() ?: return null
         val bufferToView = bufferToSource.compose(sourceToView)
         val viewToBuffer = bufferToView.inverse() ?: return null
@@ -266,7 +290,7 @@ object PreviewTransformCalculator {
             sensorOrientationDegrees = sensor,
             displayRotationDegrees = display,
             displayCompensationDegrees = displayComp,
-            relativeRotationDegrees = relativeRotationDegrees(sensor, display, frontFacing),
+            relativeRotationDegrees = relativeRotationDegrees(sensor, display),
             viewWidth = viewWidth,
             viewHeight = viewHeight,
             bufferWidth = bufferWidth,

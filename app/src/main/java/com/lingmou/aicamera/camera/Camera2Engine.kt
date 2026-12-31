@@ -20,6 +20,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.display.DisplayManager
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
@@ -311,7 +312,8 @@ class Camera2Engine(
         val active = caps.activeArray
         val preview = previewSize
         if (active != null && caps.supportsTouchFocusRegions && preview != null) {
-            // Use the same display transform as CameraPreview; invert it to get raw buffer coords.
+            // Use the same display transform as CameraPreview; invert it (including the platform
+            // front-camera mirror in bufferToSource) to get raw buffer / sensor coordinates.
             val transform = PreviewTransformCalculator.compute(
                 viewWidth = previewViewportWidth,
                 viewHeight = previewViewportHeight,
@@ -691,7 +693,15 @@ class Camera2Engine(
         imageReader = reader
         reader.setOnImageAvailableListener({ r -> onJpegAvailable(r, g) }, handler)
 
-        val outputs = listOf(OutputConfiguration(surface), OutputConfiguration(reader.surface))
+        // Preview output keeps the documented default MIRROR_MODE_AUTO: front camera preview is
+        // mirrored horizontally by the platform camera transform (TextureView/SurfaceTexture).
+        // PreviewTransformCalculator models this mirror as part of buffer -> source; the app does
+        // not mirror again. JPEG ImageReader output is unaffected by mirror mode.
+        val previewOutput = OutputConfiguration(surface)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            previewOutput.setMirrorMode(OutputConfiguration.MIRROR_MODE_AUTO)
+        }
+        val outputs = listOf(previewOutput, OutputConfiguration(reader.surface))
         val guard = ResourceRaceGuard<CameraCaptureSession>()
         val timeout = Runnable {
             val pending = pendingSession

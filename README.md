@@ -23,8 +23,9 @@
 - TextureView 实时预览 + ImageReader JPEG 拍照；MediaStore pending 写入 `DCIM/Lingmou`
 - JPEG 方向计算、拍照中防重复、失败恢复预览
 - 连续 AF、单次 AF Trigger、AF 帧边界判定、CaptureFailure 权威优先、超时恢复
-- 预览变换：平台按 `SENSOR_ORIENTATION` 对齐自然方向后，应用按 Display Rotation 旋转、
-  前摄水平镜像并以统一矩阵做等比 Center Crop；TextureView 与触摸对焦共用同一逆变换
+- 预览变换：平台按 `SENSOR_ORIENTATION` 对齐自然方向；Camera2 默认 `MIRROR_MODE_AUTO`
+  会由平台对前摄在自然方向做水平镜像（应用不重复镜像）；应用只按 Display Rotation 旋转并
+  以统一矩阵做等比 Center Crop；TextureView 与触摸对焦共用同一变换及其逆变换
 - 触摸对焦：Compose/预览坐标 → sensor active array，提交 AF/AE 区域（不支持时降级普通 AF）
 - 变焦：优先 `CONTROL_ZOOM_RATIO`，回退 `SCALER_CROP_REGION` 并校验边界
 - 曝光补偿：运行时读取范围与步进
