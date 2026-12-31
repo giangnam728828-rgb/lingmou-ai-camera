@@ -8,10 +8,13 @@
 - P3-DEVICE-FIX-001 修复提交 SHA：`c9c4b96ee0a898ea845e2d9344488d9a61a7ee64`
 - P3-DEVICE-FIX-002 修复提交 SHA：`e8cc43fc34e84fdd8ab7b90f7bc58939e5d1f881`
 - P3-DEVICE-FIX-003 修复提交 SHA：`f743ad5e8b13a54655be2b3f384e99359f347f5c`
-- P3-DEVICE-FIX-004 修复提交 SHA（当前有效代码）：`3844b4d3c15587e5159f7c02895e17f4a7539fca`（`fix(p3): read real surface texture transform and compose preview chain`）
-- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效 APK/CI 见第 11 节
-- 说明：第 9/10 节中关于“应用假设 TextureView 已完成传感器旋转”的模型已被第 11 节（P3-DEVICE-FIX-004）取代：现在显式读取 `SurfaceTexture.getTransformMatrix()` 作为平台纹理变换，显示与触摸共用 `buffer → platformTextureTransform → displayTransform → view` 链。
-- PR：#3 https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/3（open，未合并，等待主管 AI 独立审计）
+- P3-DEVICE-FIX-004 修复提交 SHA：`3844b4d3c15587e5159f7c02895e17f4a7539fca`（`fix(p3): read real surface texture transform and compose preview chain`）
+- P3-DEVICE-FIX-005 修复提交 SHA（当前有效代码）：`10180cd3545c1f3ca73425cf6c309bbba33cbd3f`（`fix(p3): use AOSP front rotation and mirror order to fix upside-down selfie preview`）
+- P3-DEVICE-FIX-005 最新文档提交 SHA：`f73c922d67ea43f6e55e53199d72b548126b3c7e`（本节验收收尾文档另计后续提交）
+- 当前有效 APK SHA-256：`76c865cbb779b1011ac1194b43bc051e0975501974a13539314a35a42f1ecf52`（见第 13.4 节）
+- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效代码/APK/CI 见第 13 节
+- 说明：第 9/10 节中关于“应用假设 TextureView 已完成传感器旋转”的模型已被第 11 节（P3-DEVICE-FIX-004）取代；第 12 节“真机验收未执行”的历史结论已被第 13/14 节取代：FIX-005 修正前摄方向后，用户已完成 vivo X300 Pro 真机测试并确认正常（证据类型 `USER_REPORTED_DEVICE_PASS`，无仓库内设备日志/截图）。
+- PR：#3 https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/3（open，未合并；等待主管 AI 独立审计与用户批准合并）
 - 基线核对：`git fetch origin` 后 `origin/main = dacaeb1b11b67cd845f216f793a02aa9b20a23be`，与任务书一致；P2 / PR #2 未改动、未合并、未 cherry-pick
 
 ## 1. 修改文件列表（相对基线 dacaeb1）
@@ -975,6 +978,23 @@ CI 产物（PR run `52932135414`）：
 - zip SHA-256：`lingmou-debug-apks` = `222aa48f87a930bcd3e407e40eb942b48a1173cf3f1721ac1a486d74eff17a4c`；`test-lint-reports` = `9e37c0fc0105646994bb3ce3dbf3763e4a965a233c5e7b6796e7a6e481c9e26c`
 - 下载：`gh run download 52935907065 -n lingmou-debug-apks`；`aapt2` 权限仅 `CAMERA`。
 
-### 13.5 真机状态
+### 13.5 真机状态（已由第 14 节用户反馈更新）
 
-**未连接 vivo X300 Pro，FIX-005 全部项目 `NOT_TESTED`**，无截图/日志；不得宣称真机通过。需安装当前 APK 实测前摄方向/镜像/触摸对焦、后摄回归与切换，并由主管 AI 独立审计。PR #3 保持 **OPEN、未合并**；未修改 `main`、P2/PR #2。
+FIX-005 交付时本环境未连接 vivo X300 Pro，历史状态为 `NOT_TESTED`；后续用户已完成真机测试并确认此前列出的 P3 真机验收项目正常，详见第 14 节（证据类型 `USER_REPORTED_DEVICE_PASS`）。Android 仪器测试仍为已编译、未执行。PR #3 保持 **OPEN、未合并**；未修改 `main`、P2/PR #2。
+
+---
+
+## 14. P3 验收收尾记录（用户真机反馈）
+
+- 验收证据类型：**`USER_REPORTED_DEVICE_PASS`**（用户真机测试后口头/文字确认；本仓库不包含、也未伪造设备日志、截图或自动化报告）。
+- 用户确认：在 vivo X300 Pro（V2502A / PD2502，Android 16 / API 36）上，此前列出的 P3 真机验收项目（含后摄/前摄预览与镜像修正、触摸对焦、前后摄切换、拍照与 JPEG 方向、预览/拍照稳定性等用户已执行项目）均正常；曾报告的“前摄画面上下颠倒”已由 FIX-005 修复并验证正常。
+- 关键提交与产物：
+  - FIX-005 代码提交：`10180cd3545c1f3ca73425cf6c309bbba33cbd3f`
+  - FIX-005 最新文档提交：`f73c922d67ea43f6e55e53199d72b548126b3c7e`
+  - FIX-005 APK SHA-256：`76c865cbb779b1011ac1194b43bc051e0975501974a13539314a35a42f1ecf52`（24,603,004 字节，Artifact `lingmou-debug-apks` ID `18317781406`）
+- 边界与未验证项：
+  - **Android 仪器测试**（`PreviewTransformInstrumentedTest` 3 条、`CameraUiTest` 10 条、`MainActivityTest` 1 条）状态仍为**已编译、未执行**，不得改写为已通过；`connectedDebugAndroidTest` 未运行。
+  - API 30–32 平台默认镜像策略路径未真机验证（`NOT_TESTED`）。
+  - 物理 ID 2/3/4 路由诊断未单独提供真机复验证据（`NOT_TESTED`）。
+  - 真机验收以用户反馈为证据，无仓库内设备日志或截图；主管 AI 可独立复核代码、测试与构建结果。
+- P3 结论更新：P3 功能实现、JVM 单元测试 83/83、Lint 0 error、APK 构建、CI/Secret Scan 与用户真机反馈均已完成；PR #3 保持 **OPEN、未合并**，最终合并由用户批准。

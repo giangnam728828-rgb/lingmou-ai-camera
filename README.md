@@ -28,7 +28,8 @@
   真实平台纹理变换并按需补齐。期望总变换遵循 AOSP 平台规则（CameraUtils + GLConsumer）：前后摄均
   按 `SENSOR_ORIENTATION` 顺时针旋转，前摄平台 `FLIP_H` 在旋转前作用于 buffer，等价于顺时针旋转后
   在自然方向水平镜像一次；API 33+ 显式 `MIRROR_MODE_AUTO`，API 30–32 使用
-  应用镜像策略并以实测矩阵为准（无隐藏 API，真机未验证）。显示与触摸对焦共用同一变换及其
+  应用镜像策略并以实测矩阵为准（无隐藏 API；Android 16 / vivo X300 Pro 由用户真机反馈正常，
+  API 30–32 路径未真机验证）。显示与触摸对焦共用同一变换及其
   逆变换；触摸映射读取 `CaptureResult.SCALER_CROP_REGION`，支持非 full-array 裁剪
 - 触摸对焦：Compose/预览坐标 → sensor active array（含当前裁剪区域），提交 AF/AE 区域（不支持时降级普通 AF）
 - 变焦：优先 `CONTROL_ZOOM_RATIO`，回退 `SCALER_CROP_REGION` 并校验边界
@@ -49,14 +50,15 @@ app/src/main/java/com/lingmou/aicamera/
   ui/camera/ CameraScreen, CameraViewModel, CameraPreview, CameraControls
 ```
 
-### 尚未验证 / 不做
+### 验收状态与边界
 
-- **真机验收（vivo X300 Pro）尚未执行**：预览、拍照、相册保存、AF、触摸对焦、变焦/EV、
-  前后摄切换、后台恢复、稳定性以及物理 ID 2/3/4 路由均标记为 `not_tested`。
-- `connectedDebugAndroidTest` 未执行（无连接设备/模拟器）；仅仪器测试源码随 APK 编译。
+- **vivo X300 Pro 真机验收**：用户已完成真机测试并确认此前列出的 P3 真机验收项目正常
+  （验收证据类型：`USER_REPORTED_DEVICE_PASS`，由用户反馈确认；仓库未附设备日志、截图或自动化报告）。
+- `connectedDebugAndroidTest` 仍为**已编译、未执行**（无连接设备/模拟器）；仪器测试通过与否不能由 CI 推断。
+- API 30–32 平台默认镜像路径仍为 `not_tested`；物理 ID 2/3/4 路由诊断未单独提供真机复验证据，保持 `not_tested`。
 - 物理路由测试只有在真实输出与对应 `CaptureResult` 证据同时存在时才判定 `success`；
   `unsupported` 表示该设备/ HAL 不支持该物理输出路线。
-- P3 不包含 AI 场景识别、AI 构图/参数决策、私有 HDR/夜景算法、RAW/DNG 专业 UI。
+- P3 不包含 AI 场景识别、AI 构图/参数决策、私有 HDR/夜景算法、RAW/DNG 专业 UI（后续阶段实现）。
 
 > P2 的 `:camera-probe` 为独立诊断应用，位于未合并的 PR #2 分支，不在 `main` 当前基线中。
 
@@ -89,7 +91,7 @@ Android CI（`.github/workflows/android.yml`）在 push 到 `main` / `feat/**` �
 ```
 
 **CI 成功仅代表 JVM 单元测试、lint 与 APK 编译通过，不代表仪器测试或真机验收通过。**
-P3 的真机测试清单（R01～R17）见交付报告 `docs/reports/P3-CAMERA2-ENGINE-001-delivery-report.md`。
+P3 的真机测试清单（R01～R17）与验收记录见交付报告 `docs/reports/P3-CAMERA2-ENGINE-001-delivery-report.md`（用户反馈验收证据：`USER_REPORTED_DEVICE_PASS`）。
 
 ## Artifact 下载
 
@@ -117,8 +119,8 @@ P3 的真机测试清单（R01～R17）见交付报告 `docs/reports/P3-CAMERA2-
 
 ## 已知未验证项与警告
 
-- `connectedDebugAndroidTest` 未在真机/模拟器执行（无可用设备）。
-- vivo X300 Pro 真机上的 P3 相机功能与物理路由测试尚未执行。
+- `connectedDebugAndroidTest` 未在真机/模拟器执行（无可用设备）；仪器测试源码仅完成编译。
+- vivo X300 Pro 上的 P3 相机功能已由用户真机反馈正常（证据类型 `USER_REPORTED_DEVICE_PASS`，无仓库内日志/截图）；物理 ID 2/3/4 路由诊断与 API 30–32 路径仍缺少独立真机证据（`not_tested`）。
 - Lint 基线保留依赖版本提示（`ui-test-manifest 1.7.5 → 1.7.6`），不擅自升级；其余警告以 CI 报告为准。
 - 仓库暂无 `LICENSE`（用户决定暂不添加）。
 
