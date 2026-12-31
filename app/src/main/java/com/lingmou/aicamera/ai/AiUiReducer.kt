@@ -3,6 +3,7 @@ package com.lingmou.aicamera.ai
 /** Pure state transitions for the AI overlay; unit-testable without Android or ML Kit. */
 object AiUiReducer {
     const val UNAVAILABLE_TEXT = "AI 分析暂不可用，传统相机继续可用"
+    const val DEGRADED_TEXT = "AI 分析已降级（推理超时），传统相机继续可用"
 
     fun initial(enabled: Boolean = true): AiViewState = if (enabled) {
         AiViewState(
@@ -58,6 +59,24 @@ object AiUiReducer {
         horizonTiltDegrees = null,
         faces = emptyList(),
         unavailableMessage = UNAVAILABLE_TEXT,
+    )
+
+    /**
+     * Explicit timeout-degraded state: AI analysis is stopped and clearly marked degraded, while
+     * the traditional preview/JPEG path stays available. Not to be confused with a recoverable
+     * "starting" state; the engine only leaves this state after a safe recovery.
+     */
+    fun onWatchdogTimeoutDegraded(state: AiViewState): AiViewState = state.copy(
+        available = false,
+        status = AiStatus.DEGRADED,
+        sceneText = "AI 分析已降级",
+        primaryAdvice = null,
+        compositionAdvice = null,
+        lightAdvice = null,
+        horizonAdvice = null,
+        horizonTiltDegrees = null,
+        faces = emptyList(),
+        unavailableMessage = DEGRADED_TEXT,
     )
 
     fun onCameraRestart(state: AiViewState): AiViewState {

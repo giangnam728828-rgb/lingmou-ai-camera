@@ -5,21 +5,61 @@ import com.google.android.gms.tasks.OnFailureListener;
 import com.google.android.gms.tasks.OnSuccessListener;
 import com.google.android.gms.tasks.Task;
 import android.app.Activity;
-import java.util.concurrent.Executor;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
 
-/** Controllable Task test double; can be completed, failed, canceled, or notified twice. */
+/**
+ * Controllable Task test double; can be completed, failed, canceled, or notified twice.
+ * Listeners are dispatched through the Executor passed to the addOn*Listener overload (or the
+ * direct executor for the implicit overload), mirroring the real GMS Task execution contract.
+ */
 public final class FakeTask<T> extends Task<T> {
     private enum State { PENDING, SUCCESS, FAILED, CANCELED }
+
+    private static final Executor DIRECT_EXECUTOR = Runnable::run;
+
+    private static final class SuccessEntry<T> {
+        final Executor executor;
+        final OnSuccessListener<? super T> listener;
+
+        SuccessEntry(Executor executor, OnSuccessListener<? super T> listener) {
+            this.executor = executor;
+            this.listener = listener;
+        }
+    }
+
+    private static final class FailureEntry {
+        final Executor executor;
+        final OnFailureListener listener;
+
+        FailureEntry(Executor executor, OnFailureListener listener) {
+            this.executor = executor;
+            this.listener = listener;
+        }
+    }
+
+    private static final class CanceledEntry {
+        final Executor executor;
+        final OnCanceledListener listener;
+
+        CanceledEntry(Executor executor, OnCanceledListener listener) {
+            this.executor = executor;
+            this.listener = listener;
+        }
+    }
 
     private State state = State.PENDING;
     private Exception exception;
     private T result;
-    private final List<OnSuccessListener<? super T>> successListeners = new ArrayList<>();
-    private final List<OnFailureListener> failureListeners = new ArrayList<>();
-    private final List<OnCanceledListener> canceledListeners = new ArrayList<>();
+    private final List<SuccessEntry<T>> successListeners = new ArrayList<>();
+    private final List<FailureEntry> failureListeners = new ArrayList<>();
+    private final List<CanceledEntry> canceledListeners = new ArrayList<>();
     private boolean duplicateNotifications;
+    private Executor lastSuccessExecutor;
+    private Executor lastFailureExecutor;
+    private Executor lastCanceledExecutor;
+    private int listenerRegistrationsWithoutExecutor;
 
     public FakeTask(T initialValue) {
         this.result = initialValue;
@@ -49,28 +89,47 @@ public final class FakeTask<T> extends Task<T> {
         duplicateNotifications = value;
     }
 
+    public Executor getLastSuccessExecutor() {
+        return lastSuccessExecutor;
+    }
+
+    public Executor getLastFailureExecutor() {
+        return lastFailureExecutor;
+    }
+
+    public Executor getLastCanceledExecutor() {
+        return lastCanceledExecutor;
+    }
+
+    public int getListenerRegistrationsWithoutExecutor() {
+        return listenerRegistrationsWithoutExecutor;
+    }
+
     private void notifySuccess() {
-        for (OnSuccessListener<? super T> listener : successListeners) {
-            listener.onSuccess(result);
+        for (SuccessEntry<T> entry : new ArrayList<>(successListeners)) {
+            entry.executor.execute(() -> entry.listener.onSuccess(result));
         }
     }
 
     private void notifyFailure() {
-        for (OnFailureListener listener : failureListeners) {
-            listener.onFailure(exception);
+        for (FailureEntry entry : new ArrayList<>(failureListeners)) {
+            entry.executor.execute(() -> entry.listener.onFailure(exception));
         }
     }
 
     private void notifyCanceled() {
-        for (OnCanceledListener listener : canceledListeners) {
-            listener.onCanceled();
+        for (CanceledEntry entry : new ArrayList<>(canceledListeners)) {
+            entry.executor.execute(entry.listener::onCanceled);
         }
     }
 
     @Override
     public Task<T> addOnSuccessListener(Executor executor, OnSuccessListener<? super T> listener) {
-        successListeners.add(listener);
-        if (state == State.SUCCESS) listener.onSuccess(result);
+        lastSuccessExecutor = executor;
+        successListeners.add(new SuccessEntry<>(executor, listener));
+        if (state == State.SUCCESS) {
+            executor.execute(() -> listener.onSuccess(result));
+        }
         return this;
     }
 
@@ -81,8 +140,11 @@ public final class FakeTask<T> extends Task<T> {
 
     @Override
     public Task<T> addOnFailureListener(Executor executor, OnFailureListener listener) {
-        failureListeners.add(listener);
-        if (state == State.FAILED) listener.onFailure(exception);
+        lastFailureExecutor = executor;
+        failureListeners.add(new FailureEntry(executor, listener));
+        if (state == State.FAILED) {
+            executor.execute(() -> listener.onFailure(exception));
+        }
         return this;
     }
 
@@ -93,8 +155,11 @@ public final class FakeTask<T> extends Task<T> {
 
     @Override
     public Task<T> addOnCanceledListener(Executor executor, OnCanceledListener listener) {
-        canceledListeners.add(listener);
-        if (state == State.CANCELED) listener.onCanceled();
+        lastCanceledExecutor = executor;
+        canceledListeners.add(new CanceledEntry(executor, listener));
+        if (state == State.CANCELED) {
+            executor.execute(listener::onCanceled);
+        }
         return this;
     }
 
@@ -102,6 +167,7 @@ public final class FakeTask<T> extends Task<T> {
     public Task<T> addOnCanceledListener(Activity activity, OnCanceledListener listener) {
         return addOnCanceledListener(listener);
     }
+
     @Override
     public boolean isComplete() {
         return state != State.PENDING;
@@ -134,22 +200,31 @@ public final class FakeTask<T> extends Task<T> {
 
     @Override
     public Task<T> addOnSuccessListener(OnSuccessListener<? super T> listener) {
-        successListeners.add(listener);
-        if (state == State.SUCCESS) listener.onSuccess(result);
+        listenerRegistrationsWithoutExecutor++;
+        successListeners.add(new SuccessEntry<>(DIRECT_EXECUTOR, listener));
+        if (state == State.SUCCESS) {
+            listener.onSuccess(result);
+        }
         return this;
     }
 
     @Override
     public Task<T> addOnFailureListener(OnFailureListener listener) {
-        failureListeners.add(listener);
-        if (state == State.FAILED) listener.onFailure(exception);
+        listenerRegistrationsWithoutExecutor++;
+        failureListeners.add(new FailureEntry(DIRECT_EXECUTOR, listener));
+        if (state == State.FAILED) {
+            listener.onFailure(exception);
+        }
         return this;
     }
 
     @Override
     public Task<T> addOnCanceledListener(OnCanceledListener listener) {
-        canceledListeners.add(listener);
-        if (state == State.CANCELED) listener.onCanceled();
+        listenerRegistrationsWithoutExecutor++;
+        canceledListeners.add(new CanceledEntry(DIRECT_EXECUTOR, listener));
+        if (state == State.CANCELED) {
+            listener.onCanceled();
+        }
         return this;
     }
 }

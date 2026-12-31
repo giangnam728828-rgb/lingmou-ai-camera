@@ -17,6 +17,7 @@ object AiSessionFallbackPolicy {
     const val REASON_ANALYSIS_OUTPUT_FAILED = "ai_analysis_output_unavailable"
     const val REASON_MODEL_UNAVAILABLE = "ai_model_unavailable"
     const val REASON_UNSUPPORTED = "ai_analysis_not_supported"
+    const val REASON_WATCHDOG_TIMEOUT = "ai_watchdog_timeout"
 
     fun initial(aiEnabled: Boolean, analysisSupported: Boolean): SessionOutputPlan = when {
         !aiEnabled -> SessionOutputPlan(includeAnalysis = false, aiAvailable = true)
@@ -44,6 +45,16 @@ object AiSessionFallbackPolicy {
         includeAnalysis = false,
         aiAvailable = false,
         fallbackReason = REASON_MODEL_UNAVAILABLE,
+    )
+
+    /**
+     * Independent timeout degrade: drops the AI analysis output only. Preview and JPEG outputs are
+     * unconditional baseline outputs of every Camera2 session, so traditional camera stays usable.
+     */
+    fun onWatchdogTimeout(plan: SessionOutputPlan): SessionOutputPlan = plan.copy(
+        includeAnalysis = false,
+        aiAvailable = false,
+        fallbackReason = REASON_WATCHDOG_TIMEOUT,
     )
 
     fun onUserEnable(analysisSupported: Boolean): SessionOutputPlan = initial(true, analysisSupported)

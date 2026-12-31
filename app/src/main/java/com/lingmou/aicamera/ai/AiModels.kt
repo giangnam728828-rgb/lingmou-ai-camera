@@ -146,7 +146,7 @@ data class HorizonAdvice(
     val message: String,
 )
 
-enum class AiStatus { OFF, STARTING, ANALYZING, ACTIVE, UNAVAILABLE }
+enum class AiStatus { OFF, STARTING, ANALYZING, ACTIVE, UNAVAILABLE, DEGRADED }
 
 data class AiViewState(
     val enabled: Boolean = true,

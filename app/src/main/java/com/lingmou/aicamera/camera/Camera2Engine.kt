@@ -24,15 +24,20 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import com.lingmou.aicamera.ai.AiAnalysisDispatcher
 import com.lingmou.aicamera.ai.AiAnalysisRunner
 import com.lingmou.aicamera.ai.AiFrameContext
 import com.lingmou.aicamera.ai.AiFailurePolicy
+import com.lingmou.aicamera.ai.AiFailurePolicyConfig
 import com.lingmou.aicamera.ai.AiFrameFailureKind
 import com.lingmou.aicamera.ai.AiFrameFailureLedger
 import com.lingmou.aicamera.ai.AiFrameGate
 import com.lingmou.aicamera.ai.AiFrameHandoff
+import com.lingmou.aicamera.ai.AiFrameHandoffGuard
+import com.lingmou.aicamera.ai.AiFrameHandoffPolicy
 import com.lingmou.aicamera.ai.AiFrameInferenceException
 import com.lingmou.aicamera.ai.AiFrameInputException
 import com.lingmou.aicamera.ai.AiFrameJob
@@ -40,6 +45,7 @@ import com.lingmou.aicamera.ai.AiModelInitException
 import com.lingmou.aicamera.ai.AiReaderRegistry
 import com.lingmou.aicamera.ai.AiTaskCanceledException
 import com.lingmou.aicamera.ai.AiTaskChainRunner
+import com.lingmou.aicamera.ai.AiTimeoutSupervisor
 import com.lingmou.aicamera.ai.AiResourceGuard
 import com.lingmou.aicamera.ai.ScheduledWatchdogScheduler
 import com.lingmou.aicamera.ai.AiSessionFallbackPolicy
@@ -50,6 +56,8 @@ import com.lingmou.aicamera.ai.SessionOutputPlan
 import com.lingmou.aicamera.media.PhotoSaver
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -77,14 +85,33 @@ class Camera2Engine(
     private val aiAssistant = MlKitAiAssistant()
     private val aiRunner = AiAnalysisRunner()
     private val aiGate = AiFrameGate()
+    // Dedicated serial background executor for frame analysis; never main thread or CameraThread.
+    private val aiAnalysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "lingmou-ai-analysis").apply { isDaemon = true }
+    }
+    private val aiAnalysisDispatcher = AiAnalysisDispatcher(
+        computeExecutor = aiAnalysisExecutor,
+        uiExecutor = Executor { runnable -> mainHandler.post(runnable) },
+        isCurrentGeneration = { frameGeneration -> aiGate.isCurrent(frameGeneration) },
+        onError = { error ->
+            Log.w("LingmouAi", "AI analysis computation failed; frame result dropped", error)
+        },
+    )
     private val aiTaskChainRunner = AiTaskChainRunner(
         gate = aiGate,
         watchdogTimeoutMs = MlKitAiAssistant.WATCHDOG_TIMEOUT_MS,
         watchdogScheduler = ScheduledWatchdogScheduler,
+        callbackExecutor = aiExecutor,
     )
     private val aiFailurePolicy = AiFailurePolicy()
     private val aiFailureLedger = AiFrameFailureLedger(aiFailurePolicy) { aiGate.currentGeneration() }
     private val aiReaderRegistry = AiReaderRegistry<ImageReader>()
+    private val aiTimeoutSupervisor = AiTimeoutSupervisor(
+        timeoutMs = MlKitAiAssistant.WATCHDOG_TIMEOUT_MS,
+        degradeThreshold = AiFailurePolicyConfig.DEFAULT.watchdogExpiredThreshold,
+        scheduler = ScheduledWatchdogScheduler,
+        onDegraded = { handler.post { onAiTimeoutDegraded() } },
+    )
 
     @Volatile
     private var listener: CameraEngine.Listener? = null
@@ -563,6 +590,20 @@ class Camera2Engine(
             if (aiSessionIncludesAnalysis) requestAiReconfigure()
             return@runOnCamera
         }
+        // Do not pretend recovery while a degraded hung task still owns the single-flight permit
+        // or its timeout watch has not seen the real Task terminal state.
+        if (aiTimeoutSupervisor.isDegraded) {
+            if (!aiTimeoutSupervisor.canReset() || aiGate.busy()) {
+                aiPlan = AiSessionFallbackPolicy.onWatchdogTimeout(aiPlan)
+                aiUiState = AiUiReducer.onWatchdogTimeoutDegraded(
+                    AiUiReducer.onToggle(aiUiState, enabled = true, analysisSupported = true),
+                )
+                notifyAiState()
+                return@runOnCamera
+            }
+            aiTimeoutSupervisor.reset()
+            aiFailurePolicy.reset()
+        }
         if (analysisSize == null) {
             val caps = capabilities
             val preview = previewSize
@@ -583,7 +624,11 @@ class Camera2Engine(
 
     private fun requestAiReconfigure() {
         val device = cameraDevice
-        if (device == null || pendingOpen != null || pendingSession != null || physicalRouteRunning) return
+        if (device == null || physicalRouteRunning) return
+        if (pendingOpen != null || pendingSession != null) {
+            aiReconfigurePending = true
+            return
+        }
         if (machine.state == CameraState.PREVIEWING && captureSession != null) {
             configureSession(device, generation)
         } else if (machine.state == CameraState.CAPTURING) {
@@ -609,6 +654,8 @@ class Camera2Engine(
         }
         cameraThread.close()
         saverExecutor.shutdown()
+        aiTimeoutSupervisor.close()
+        aiAnalysisDispatcher.close()
         try {
             aiExecutor.execute {
                 try {
@@ -1005,6 +1052,7 @@ class Camera2Engine(
         }
         machine.onEvent(CameraEvent.SESSION_CONFIGURED)
         notifyState()
+        maybeApplyPendingAiReconfigure()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1035,23 +1083,25 @@ class Camera2Engine(
         } catch (_: Throwable) {
             null
         } ?: return
-        var handedOff = false
-        try {
-            if (!aiEnabled || !aiPlan.aiAvailable || !aiSessionIncludesAnalysis) return
-            if (!aiAssistant.isAcceptingNewFrames) return
-            if (g != generation || aiAnalysisReader !== reader) return
-            val caps = capabilities ?: return
-            val size = analysisSize ?: return
-            if (previewViewportWidth <= 0 || previewViewportHeight <= 0) return
-            // Retain this reader for one frame; finishFrame() below always releases the retain.
-            if (!aiReaderRegistry.beginFrame(reader)) return
-            val generationNow = aiGate.currentGeneration()
-            val permit = aiGate.tryAcquire(generationNow)
-            if (permit == null) {
-                aiReaderRegistry.finishFrame(reader)
-                return
-            }
-            val frameGeneration = permit.generation
+        val guard = AiFrameHandoffGuard(
+            closeImage = { AiResourceGuard.use(image) { } },
+            releaseReaderLease = { aiReaderRegistry.finishFrame(reader) },
+            releasePermit = { permit -> aiGate.complete(permit) },
+        )
+        AiFrameHandoffPolicy.guarded(
+            guard = guard,
+            onNonFatal = { postMessage("AI 帧处理异常，已跳过该帧") },
+        ) {
+            if (!aiEnabled || !aiPlan.aiAvailable || !aiSessionIncludesAnalysis) return@guarded
+            if (aiTimeoutSupervisor.isDegraded) return@guarded
+            if (!aiAssistant.isAcceptingNewFrames) return@guarded
+            if (g != generation || aiAnalysisReader !== reader) return@guarded
+            val caps = capabilities ?: return@guarded
+            val size = analysisSize ?: return@guarded
+            if (previewViewportWidth <= 0 || previewViewportHeight <= 0) return@guarded
+            // Retain this reader for one frame; the handoff guard or frame job releases it once.
+            if (!guard.acquireReaderLease { aiReaderRegistry.beginFrame(reader) }) return@guarded
+            val frameGeneration = aiGate.currentGeneration()
             val context = AiFrameContext(
                 viewWidth = previewViewportWidth,
                 viewHeight = previewViewportHeight,
@@ -1062,66 +1112,82 @@ class Camera2Engine(
                 frontFacing = caps.lensFacing == LensFacing.FRONT,
             )
             val sensorOrientation = caps.sensorOrientation
-            // From here the job owns exactly-once release of image + permit, including stale
-            // generation, watchdog expiry, inference failure and AI executor rejection.
-            handedOff = true
-            val readerForJob = reader
+            val permit = guard.acquirePermit { aiGate.tryAcquire(frameGeneration) } ?: return@guarded
+            var watchToken = -1L
+            val sourceImage = image
             val job = AiFrameJob(
-                resource = image,
+                resource = sourceImage,
                 permit = permit,
                 gate = aiGate,
-                releaseAction = { finishAiReaderAfterFrame(readerForJob) },
+                releaseAction = {
+                    finishAiReaderAfterFrame(reader)
+                    if (watchToken >= 0L) aiTimeoutSupervisor.onFrameFinished(watchToken)
+                },
             )
+            watchToken = aiTimeoutSupervisor.startWatch(frameGeneration) { job.isFinished() }
+            if (watchToken < 0L) {
+                // Degraded/closed supervisor: do not submit; finally releases lease, permit, image.
+                return@guarded
+            }
+            // From here the job owns exactly-once release of image + permit + reader lease,
+            // including stale generation, watchdog expiry, inference failure and executor rejection.
+            guard.markHandedOff()
             val submitted = AiFrameHandoff.trySubmit(aiExecutor, job) {
-                if (!aiGate.isCurrent(frameGeneration)) {
-                    // Stale generation: no UI update, but resources are still released exactly once.
-                    job.finish(success = false, error = null, expired = false)
-                    return@trySubmit
+                try {
+                    if (!aiGate.isCurrent(frameGeneration)) {
+                        // Stale generation: no UI update, but resources are still released once.
+                        job.finish(success = false, error = null, expired = false)
+                        return@trySubmit
+                    }
+                    aiAssistant.analyzeAsync(
+                        job = job,
+                        image = sourceImage,
+                        rotationDegrees = sensorOrientation,
+                        chainRunner = aiTaskChainRunner,
+                        onCompleted = { raw, expired ->
+                            aiFailureLedger.onFrameSuccess(frameGeneration, expired)
+                            if (expired || !aiGate.isCurrent(frameGeneration)) return@analyzeAsync
+                            aiAnalysisDispatcher.submit(
+                                generation = frameGeneration,
+                                compute = {
+                                    if (aiRunnerGeneration != frameGeneration) {
+                                        aiRunner.reset()
+                                        aiRunnerGeneration = frameGeneration
+                                    }
+                                    aiRunner.analyze(
+                                        labels = raw.labels,
+                                        facesSource = raw.facesSource,
+                                        lumaSource = raw.lumaSource,
+                                        sourceWidth = raw.sourceWidth,
+                                        sourceHeight = raw.sourceHeight,
+                                        context = context,
+                                    )
+                                },
+                                onUi = { analysis ->
+                                    // Delivered on the main thread; camera state is applied on CameraThread.
+                                    handler.post {
+                                        if (g == generation && aiEnabled && aiPlan.aiAvailable &&
+                                            aiGate.isCurrent(frameGeneration)
+                                        ) {
+                                            aiUiState = AiUiReducer.onAnalysis(aiUiState, analysis)
+                                            notifyAiState()
+                                        }
+                                    }
+                                },
+                            )
+                        },
+                        onFailure = { failure, expired ->
+                            onAiFrameFailure(g, frameGeneration, failure, expired)
+                        },
+                    )
+                } catch (t: Throwable) {
+                    job.finish(success = false, error = t, expired = false)
+                    if (t is Error) throw t
+                    Log.w("LingmouAi", "AI analyzeAsync launch failed; frame dropped", t)
                 }
-                if (aiRunnerGeneration != frameGeneration) {
-                    aiRunner.reset()
-                    aiRunnerGeneration = frameGeneration
-                }
-                aiAssistant.analyzeAsync(
-                    job = job,
-                    image = image,
-                    rotationDegrees = sensorOrientation,
-                    chainRunner = aiTaskChainRunner,
-                    onCompleted = { raw, expired ->
-                        aiFailureLedger.onFrameSuccess(frameGeneration, expired)
-                        if (expired || !aiGate.isCurrent(frameGeneration)) return@analyzeAsync
-                        val analysis = aiRunner.analyze(
-                            labels = raw.labels,
-                            facesSource = raw.facesSource,
-                            lumaSource = raw.lumaSource,
-                            sourceWidth = raw.sourceWidth,
-                            sourceHeight = raw.sourceHeight,
-                            context = context,
-                        )
-                        handler.post {
-                            if (g == generation && aiEnabled && aiPlan.aiAvailable &&
-                                aiGate.isCurrent(frameGeneration)
-                            ) {
-                                aiUiState = AiUiReducer.onAnalysis(aiUiState, analysis)
-                                notifyAiState()
-                            }
-                        }
-                    },
-                    onFailure = { failure, expired ->
-                        onAiFrameFailure(g, frameGeneration, failure, expired)
-                    },
-                    onWatchdogExpired = {
-                        // The underlying task may still be running; never close the Image here.
-                        onAiWatchdogExpired(g, frameGeneration)
-                    },
-                )
             }
             if (!submitted) {
-                // RejectedExecutionException: AiFrameHandoff already closed image and permit.
-            }
-        } finally {
-            if (!handedOff) {
-                AiResourceGuard.use(image) { }
+                // Executor rejection: AiFrameHandoff already finished the job and released resources.
             }
         }
     }
@@ -1153,15 +1219,21 @@ class Camera2Engine(
         }
     }
 
-    private fun onAiWatchdogExpired(g: Int, frameGeneration: Long) {
-        // Repeated watchdog expiration is a confirmed failure pattern; one expiration only drops
-        // the result and leaves the model/session alive until the underlying task completes.
-        if (!aiFailureLedger.onWatchdogExpired(frameGeneration)) return
-        handler.post {
-            if (g == generation) {
-                onAiModelUnavailable(g, "AI 推理连续超时，已降级为传统相机")
-            }
-        }
+    /**
+     * Independent timeout degradation (F-P4-07). The hung Task's Image, Reader lease, FramePermit
+     * and Model Client lease are NOT touched here: they remain owned by the job / reader registry /
+     * model coordinator until the underlying Task reaches its real terminal state. Only the AI
+     * feature state is degraded and the CaptureSession is reconfigured to drop the AI output, so
+     * preview and JPEG capture keep working.
+     */
+    private fun onAiTimeoutDegraded() {
+        aiPlan = AiSessionFallbackPolicy.onWatchdogTimeout(aiPlan)
+        aiFailurePolicy.reset()
+        aiGate.newGeneration()
+        if (!aiEnabled) return
+        aiUiState = AiUiReducer.onWatchdogTimeoutDegraded(aiUiState)
+        notifyAiState()
+        if (aiSessionIncludesAnalysis) requestAiReconfigure()
     }
 
     /**

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.Executor
@@ -368,6 +369,41 @@ class AiAsyncLifecycleTest {
         job.finish(success = true, error = null, expired = false)
         job.finish(success = true, error = null, expired = false)
         assertEquals(1, releaseCount)
+        assertEquals(1, resource.closeCount.get())
+    }
+
+    @Test
+    fun taskListenersAreRegisteredWithExplicitCallbackExecutor() {
+        val (gate, permit) = newGateAndPermit()
+        val resource = FakeResource()
+        val job = AiFrameJob(resource, permit, gate)
+        val labelTask = FakeTask(listOf("Sky"))
+        val callbackRuns = AtomicInteger(0)
+        val callbackExecutor = Executor { runnable ->
+            callbackRuns.incrementAndGet()
+            runnable.run()
+        }
+        AiTaskChainRunner(
+            gate,
+            watchdogTimeoutMs = 0L,
+            callbackExecutor = callbackExecutor,
+        ).run(
+            job = job,
+            stages = listOf({ labelTask }),
+            onStageResult = { _, _ -> },
+            onCompleted = { },
+            onStageFailed = { _, _, _ -> },
+        )
+        assertSame(callbackExecutor, labelTask.lastSuccessExecutor)
+        assertSame(callbackExecutor, labelTask.lastFailureExecutor)
+        assertSame(callbackExecutor, labelTask.lastCanceledExecutor)
+        assertEquals(
+            "listeners must not be registered with the implicit main-thread overload",
+            0,
+            labelTask.listenerRegistrationsWithoutExecutor,
+        )
+        labelTask.complete(listOf("Sky"))
+        assertTrue(callbackRuns.get() >= 1)
         assertEquals(1, resource.closeCount.get())
     }
 }

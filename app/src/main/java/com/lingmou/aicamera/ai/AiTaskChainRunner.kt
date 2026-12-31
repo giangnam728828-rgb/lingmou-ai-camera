@@ -1,6 +1,7 @@
 package com.lingmou.aicamera.ai
 
 import com.google.android.gms.tasks.Task
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -52,6 +53,7 @@ class AiTaskChainRunner(
     private val gate: AiFrameGate,
     private val watchdogTimeoutMs: Long = 4_000L,
     private val watchdogScheduler: WatchdogScheduler = ScheduledWatchdogScheduler,
+    private val callbackExecutor: Executor = Executor { it.run() },
 ) {
     fun run(
         job: AiFrameJob,
@@ -100,13 +102,13 @@ class AiTaskChainRunner(
             finishFailed(job, state, index, t, onStageFailed)
             return
         }
-        task.addOnSuccessListener { result ->
+        task.addOnSuccessListener(callbackExecutor) { result ->
             onTaskSuccess(job, state, stages, index, result, onStageResult, onCompleted, onStageFailed)
         }
-        task.addOnFailureListener { error ->
+        task.addOnFailureListener(callbackExecutor) { error ->
             finishFailed(job, state, index, error, onStageFailed)
         }
-        task.addOnCanceledListener {
+        task.addOnCanceledListener(callbackExecutor) {
             finishFailed(job, state, index, AiTaskCanceledException(), onStageFailed)
         }
     }
@@ -195,7 +197,14 @@ object AiFrameHandoff {
         executor.execute(task)
         true
     } catch (t: Throwable) {
-        job.finish(success = false, error = t, expired = false)
+        try {
+            job.finish(success = false, error = t, expired = false)
+        } catch (finishFailure: Throwable) {
+            t.addSuppressed(finishFailure)
+        }
+        // A rejected execution is reported to the caller; severe Errors (e.g. OOM) are cleaned up
+        // and rethrown rather than silently swallowed.
+        if (t is Error) throw t
         false
     }
 }
