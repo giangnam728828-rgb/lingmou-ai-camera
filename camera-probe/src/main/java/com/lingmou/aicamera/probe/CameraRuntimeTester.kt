@@ -436,7 +436,6 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             val lastResult = AtomicReference<TotalCaptureResult?>()
             val firstResultLatch = CountDownLatch(1)
             val completionLatch = CountDownLatch(1)
-            val triggerCaptureFailed = AtomicBoolean(false)
 
             fun recordResult(origin: AfFrameBoundaryTracker.ResultOrigin, result: TotalCaptureResult) {
                 lastResult.set(result)
@@ -468,7 +467,8 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 }
 
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-                    triggerCaptureFailed.set(true)
+                    // Failure is authoritative in the tracker: later preview results cannot override it.
+                    afTracker.onTriggerCaptureFailed()
                     completionLatch.countDown()
                 }
             }
@@ -533,6 +533,8 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 "triggerResultFrameMismatch=${afTracker.triggerResultFrameMismatch()}"
             notes += "terminalAfState=${afTracker.terminalAfState() ?: "none"}; terminalFrame=${afTracker.terminalFrameNumber() ?: "none"}; " +
                 "terminalOrigin=${afTracker.terminalOrigin() ?: "none"}; " +
+                "triggerCaptureFailed=${afTracker.isTriggerCaptureFailed()}; " +
+                "ignoredAfterTriggerFailure=${afTracker.ignoredAfterTriggerFailureCount()}; " +
                 "ignoredBeforeBoundary=${afTracker.ignoredBeforeBoundaryCount()}; " +
                 "ignoredMissingFrameNumber=${afTracker.ignoredMissingFrameNumberCount()}; " +
                 "ignoredBeforeBoundaryEstablished=${afTracker.ignoredBeforeBoundaryEstablishedCount()}"
@@ -544,7 +546,15 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                         "(frame >= trigger boundary $boundaryFrame)",
                     captureResult = captureResult,
                 )
-                AfFrameBoundaryTracker.Outcome.FAILED -> finish(
+                AfFrameBoundaryTracker.Outcome.FAILED -> if (afTracker.isTriggerCaptureFailed()) finish(
+                    "failed",
+                    "AF trigger capture failed (onCaptureFailed); failure is authoritative and later results are ignored",
+                    captureResult = null,
+                    errorType = "AfCaptureFailed",
+                    errorMessage = "triggerCaptureFailed=true; triggerFrameBoundary=${boundaryFrame ?: "not_observed"}; " +
+                        "terminalAfState=${afTracker.terminalAfState() ?: "none"}; observedAfStates=$observedText; " +
+                        "postTriggerAfStates=$postTriggerText",
+                ) else finish(
                     "failed",
                     "AF trigger completed with NOT_FOCUSED_LOCKED on frame ${afTracker.terminalFrameNumber()} " +
                         "(frame >= trigger boundary $boundaryFrame)",
@@ -575,17 +585,13 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 )
                 AfFrameBoundaryTracker.Outcome.TRIGGER_NOT_OBSERVED -> finish(
                     "failed",
-                    if (triggerCaptureFailed.get()) {
-                        "AF trigger capture request failed; no trigger frame boundary or trigger CaptureResult observed (unverified)"
-                    } else {
-                        "AF trigger request produced no frame boundary within 4500ms " +
-                            "(no trigger onCaptureStarted or trigger CaptureResult); AF result unverified"
-                    },
+                    "AF trigger request produced no frame boundary within 4500ms " +
+                        "(no trigger onCaptureStarted or trigger CaptureResult); AF result unverified",
                     captureResult = null,
                     errorType = "AfTriggerNotObserved",
                     errorMessage = "triggerStartFrame=not_observed; triggerResultFrame=not_observed; " +
-                        "triggerCaptureFailed=${triggerCaptureFailed.get()}; observedAfStates=$observedText",
-                    timedOut = !triggerCaptureFailed.get(),
+                        "observedAfStates=$observedText",
+                    timedOut = true,
                 )
             }
         } catch (t: Throwable) {

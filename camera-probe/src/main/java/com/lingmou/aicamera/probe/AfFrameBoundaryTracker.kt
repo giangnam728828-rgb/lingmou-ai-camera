@@ -34,6 +34,8 @@ class AfFrameBoundaryTracker {
     private var ignoredMissingFrameNumber = 0
     private var ignoredBeforeBoundaryEstablished = 0
     private var triggerResultFrameMismatch = false
+    private var triggerFailed = false
+    private var ignoredAfterTriggerFailure = 0
 
     /**
      * Records the frameNumber reported by onCaptureStarted() for the single trigger request.
@@ -48,6 +50,18 @@ class AfFrameBoundaryTracker {
         } else {
             false
         }
+    }
+
+    /**
+     * Records a CaptureFailure for the single trigger request. Failure is authoritative: once it
+     * is recorded, no later CaptureResult (FOCUSED_LOCKED or scanning states) may override it, and
+     * the final verdict is FAILED rather than SUCCESS or CONTINUOUS_SCANNING.
+     * Returns true only for the first failure notification.
+     */
+    fun onTriggerCaptureFailed(): Boolean = synchronized(lock) {
+        if (triggerFailed) return@synchronized false
+        triggerFailed = true
+        true
     }
 
     /**
@@ -92,6 +106,11 @@ class AfFrameBoundaryTracker {
         if (postTriggerStates.isEmpty() || postTriggerStates.last() != afState) {
             postTriggerStates.add(afState)
         }
+        if (triggerFailed) {
+            // A failed trigger capture cannot be rehabilitated by later preview frames.
+            ignoredAfterTriggerFailure++
+            return@synchronized false
+        }
         if (terminalState == null && (afState == "FOCUSED_LOCKED" || afState == "NOT_FOCUSED_LOCKED")) {
             terminalState = afState
             terminalFrame = frameNumber
@@ -103,6 +122,7 @@ class AfFrameBoundaryTracker {
 
     /** Final verdict for the selected AF mode. */
     fun classify(chosenAfMode: String): Outcome = synchronized(lock) {
+        if (triggerFailed) return Outcome.FAILED
         when (terminalState) {
             "FOCUSED_LOCKED" -> Outcome.SUCCESS
             "NOT_FOCUSED_LOCKED" -> Outcome.FAILED
@@ -154,6 +174,10 @@ class AfFrameBoundaryTracker {
     fun ignoredBeforeBoundaryEstablishedCount(): Int = synchronized(lock) { ignoredBeforeBoundaryEstablished }
 
     fun triggerResultFrameMismatch(): Boolean = synchronized(lock) { triggerResultFrameMismatch }
+
+    fun isTriggerCaptureFailed(): Boolean = synchronized(lock) { triggerFailed }
+
+    fun ignoredAfterTriggerFailureCount(): Int = synchronized(lock) { ignoredAfterTriggerFailure }
 
     companion object {
         val SCANNING_STATES = setOf("ACTIVE_SCAN", "PASSIVE_SCAN", "PASSIVE_FOCUSED", "PASSIVE_UNFOCUSED")

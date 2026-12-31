@@ -161,4 +161,76 @@ class AfFrameBoundaryTrackerTest {
         assertNull(tracker.terminalAfState())
         assertNull(tracker.triggerFrameBoundary())
     }
+
+    @Test
+    fun failureCallbackBlocksLaterFocusedLockedPreviewResult() {
+        val tracker = AfFrameBoundaryTracker()
+        assertTrue(tracker.onTriggerCaptureStarted(100L))
+        assertTrue(tracker.onTriggerCaptureFailed())
+        // Any later preview result, including a lock, must not override the failed trigger.
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 101L, "ACTIVE_SCAN"))
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 102L, "FOCUSED_LOCKED"))
+        assertNull(tracker.terminalAfState())
+        assertNull(tracker.terminalFrameNumber())
+        assertEquals(2, tracker.ignoredAfterTriggerFailureCount())
+        assertEquals(listOf("ACTIVE_SCAN", "FOCUSED_LOCKED"), tracker.postTriggerStates())
+        assertEquals(Outcome.FAILED, tracker.classify("CONTINUOUS_PICTURE"))
+        assertEquals(Outcome.FAILED, tracker.classify("AUTO"))
+        assertTrue(tracker.isTriggerCaptureFailed())
+        // Failure notification is idempotent.
+        assertFalse(tracker.onTriggerCaptureFailed())
+    }
+
+    @Test
+    fun failureCallbackBlocksContinuousScanningOutcome() {
+        val tracker = AfFrameBoundaryTracker()
+        assertTrue(tracker.onTriggerCaptureStarted(200L))
+        assertTrue(tracker.onTriggerCaptureFailed())
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 201L, "ACTIVE_SCAN"))
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 202L, "PASSIVE_SCAN"))
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 203L, "PASSIVE_UNFOCUSED"))
+        assertNull(tracker.terminalAfState())
+        assertEquals(Outcome.FAILED, tracker.classify("CONTINUOUS_PICTURE"))
+        assertEquals(Outcome.FAILED, tracker.classify("CONTINUOUS_VIDEO"))
+        assertEquals(Outcome.FAILED, tracker.classify("AUTO"))
+        // Post-failure states are still recorded for diagnostics but never decide the outcome.
+        assertEquals(listOf("ACTIVE_SCAN", "PASSIVE_SCAN", "PASSIVE_UNFOCUSED"), tracker.postTriggerStates())
+    }
+
+    @Test
+    fun failureCallbackAfterAcceptedTerminalIsAuthoritative() {
+        val tracker = AfFrameBoundaryTracker()
+        assertTrue(tracker.onTriggerCaptureStarted(300L))
+        assertTrue(tracker.onCaptureResult(ResultOrigin.PREVIEW, 301L, "FOCUSED_LOCKED"))
+        assertEquals(Outcome.SUCCESS, tracker.classify("AUTO"))
+        assertTrue(tracker.onTriggerCaptureFailed())
+        assertEquals(Outcome.FAILED, tracker.classify("AUTO"))
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 302L, "FOCUSED_LOCKED"))
+    }
+
+    @Test
+    fun failureBeforeBoundaryStillYieldsFailureInsteadOfNotObservedOrScanning() {
+        val tracker = AfFrameBoundaryTracker()
+        assertTrue(tracker.onTriggerCaptureFailed())
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 1L, "ACTIVE_SCAN"))
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 2L, "FOCUSED_LOCKED"))
+        assertNull(tracker.triggerFrameBoundary())
+        assertNull(tracker.terminalAfState())
+        assertEquals(Outcome.FAILED, tracker.classify("CONTINUOUS_PICTURE"))
+    }
+
+    @Test
+    fun normalTriggerSuccessPathStillYieldsSuccess() {
+        val tracker = AfFrameBoundaryTracker()
+        assertTrue(tracker.onTriggerCaptureStarted(400L))
+        assertFalse(tracker.isTriggerCaptureFailed())
+        assertFalse(tracker.onCaptureResult(ResultOrigin.PREVIEW, 401L, "ACTIVE_SCAN"))
+        assertTrue(tracker.onCaptureResult(ResultOrigin.PREVIEW, 402L, "FOCUSED_LOCKED"))
+        assertFalse(tracker.isTriggerCaptureFailed())
+        assertEquals(0, tracker.ignoredAfterTriggerFailureCount())
+        assertEquals("FOCUSED_LOCKED", tracker.terminalAfState())
+        assertEquals(402L, tracker.terminalFrameNumber())
+        assertEquals(Outcome.SUCCESS, tracker.classify("CONTINUOUS_PICTURE"))
+        assertEquals(Outcome.SUCCESS, tracker.classify("AUTO"))
+    }
 }
