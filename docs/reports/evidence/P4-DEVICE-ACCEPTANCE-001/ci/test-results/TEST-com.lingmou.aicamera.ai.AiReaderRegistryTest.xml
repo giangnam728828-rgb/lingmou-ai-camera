@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.AiReaderRegistryTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.005">
+  <properties/>
+  <testcase name="frameInputFailureStillKeepsCurrentReaderOpen" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.001"/>
+  <testcase name="inferenceFailureStillKeepsCurrentReaderOpen" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.002"/>
+  <testcase name="deferredReaderClosesExactlyOnceAfterAssociatedFrameFinishes" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <testcase name="normalSuccessfulFrameKeepsCurrentReaderOpen" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <testcase name="closeAllDeferredDoesNotCloseReadersWithInFlightFrames" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.001"/>
+  <testcase name="unknownReaderReleaseCannotCloseAnyRegisteredReader" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <testcase name="unmarkedActiveReaderIsUnaffectedByFrameRelease" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <testcase name="consecutiveSessionRebuildsReleaseEveryDeferredReaderWithoutOverwrite" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <testcase name="oldReaderReleaseCallbackCannotCloseNewSessionReader" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <testcase name="engineShutdownWithInFlightFrameStillReleasesImageReader" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.001"/>
+  <testcase name="deferredR1ThenNewSessionR2KeepsR2Working" classname="com.lingmou.aicamera.ai.AiReaderRegistryTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

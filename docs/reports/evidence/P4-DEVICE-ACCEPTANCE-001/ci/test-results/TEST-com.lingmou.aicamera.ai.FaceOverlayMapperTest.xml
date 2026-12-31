@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.FaceOverlayMapperTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.004">
+  <properties/>
+  <testcase name="frontPortraitMirrorsHorizontallyAndBackDoesNot" classname="com.lingmou.aicamera.ai.FaceOverlayMapperTest" time="0.002"/>
+  <testcase name="faceRectOutsideCropIsClampedAndInvalidInputsReturnNull" classname="com.lingmou.aicamera.ai.FaceOverlayMapperTest" time="0.0"/>
+  <testcase name="sourceRectMapsBackToRawBufferForLumaFaceRegion" classname="com.lingmou.aicamera.ai.FaceOverlayMapperTest" time="0.0"/>
+  <testcase name="centerCropAndNonPortraitAspectMapFacesConsistently" classname="com.lingmou.aicamera.ai.FaceOverlayMapperTest" time="0.0"/>
+  <testcase name="frontAndBackAcrossAllDisplayRotationsMatchReferenceTransform" classname="com.lingmou.aicamera.ai.FaceOverlayMapperTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

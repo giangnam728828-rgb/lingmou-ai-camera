@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.LightAnalyzerTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.009">
+  <properties/>
+  <testcase name="darkFractionThresholdAndShadowDetailAreDistinctFromLowLight" classname="com.lingmou.aicamera.ai.LightAnalyzerTest" time="0.004"/>
+  <testcase name="backlightDetectionUsesFaceBackgroundDifferenceAndBoundaries" classname="com.lingmou.aicamera.ai.LightAnalyzerTest" time="0.004"/>
+  <testcase name="uniformFramesReportHistogramMetricsAndExpectedAdvice" classname="com.lingmou.aicamera.ai.LightAnalyzerTest" time="0.0"/>
+  <testcase name="contrastAndPercentilesReflectDistribution" classname="com.lingmou.aicamera.ai.LightAnalyzerTest" time="0.001"/>
+  <testcase name="unevenLightComparesQuadrantsAndCanBeConfigured" classname="com.lingmou.aicamera.ai.LightAnalyzerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

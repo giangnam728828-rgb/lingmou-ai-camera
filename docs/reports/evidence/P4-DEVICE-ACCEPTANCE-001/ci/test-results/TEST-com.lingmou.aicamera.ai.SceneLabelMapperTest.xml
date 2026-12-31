@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.SceneLabelMapperTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.006">
+  <properties/>
+  <testcase name="aggregationWeightsLabelsAndNeverEmitsRawTextAsCategory" classname="com.lingmou.aicamera.ai.SceneLabelMapperTest" time="0.001"/>
+  <testcase name="mapperHandlesCasePunctuationPhrasesAndUnknownLabels" classname="com.lingmou.aicamera.ai.SceneLabelMapperTest" time="0.0"/>
+  <testcase name="rawLabelsMapToAllUserFacingSceneCategories" classname="com.lingmou.aicamera.ai.SceneLabelMapperTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.018">
+  <properties/>
+  <testcase name="labelFailureReleasesLeaseAndClosesPendingClient" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.004"/>
+  <testcase name="idleCloseClosesClientImmediatelyAndExactlyOnce" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.003"/>
+  <testcase name="closeRequestedEngineRejectsNewAnalysisUses" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.0"/>
+  <testcase name="mlkitAssistantRejectsNewFramesAfterCloseRequest" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.001"/>
+  <testcase name="duplicateCloseRequestsAndDuplicateReleaseCloseExactlyOnce" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.001"/>
+  <testcase name="faceFailureAndCancellationAlsoExecuteFinalClose" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.001"/>
+  <testcase name="raceBetweenAcquisitionAndCloseRequestIsSafe" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.001"/>
+  <testcase name="labelPendingMeansModelCannotBeClosedYet" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.001"/>
+  <testcase name="modelStaysOpenBetweenLabelSuccessAndFaceTerminalState" classname="com.lingmou.aicamera.ai.AiModelClientCoordinatorTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

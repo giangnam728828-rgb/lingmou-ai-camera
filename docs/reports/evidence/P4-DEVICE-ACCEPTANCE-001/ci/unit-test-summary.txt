@@ -1,0 +1,30 @@
+# 当前 HEAD (bce4e9ed) CI run 52990701830 的 JVM 单元测试结果（来自 CI artifact 18341040518，本地汇总）
+# 注意：这是 JVM 自动化测试，不是真机测试。
+
+com.lingmou.aicamera.ProjectIdentityTest: tests=1 failures=0 errors=0 skipped=0 time=0.001s
+com.lingmou.aicamera.ai.AiAsyncLifecycleTest: tests=12 failures=0 errors=0 skipped=0 time=0.085s
+com.lingmou.aicamera.ai.AiFailurePolicyTest: tests=7 failures=0 errors=0 skipped=0 time=0.010s
+com.lingmou.aicamera.ai.AiModelClientCoordinatorTest: tests=9 failures=0 errors=0 skipped=0 time=0.018s
+com.lingmou.aicamera.ai.AiPipelineTest: tests=6 failures=0 errors=0 skipped=0 time=0.055s
+com.lingmou.aicamera.ai.AiReaderRegistryTest: tests=11 failures=0 errors=0 skipped=0 time=0.005s
+com.lingmou.aicamera.ai.AiWatchdogFailureLedgerTest: tests=5 failures=0 errors=0 skipped=0 time=0.001s
+com.lingmou.aicamera.ai.CompositionAdvisorTest: tests=4 failures=0 errors=0 skipped=0 time=0.005s
+com.lingmou.aicamera.ai.FaceOverlayMapperTest: tests=5 failures=0 errors=0 skipped=0 time=0.004s
+com.lingmou.aicamera.ai.HorizonAnalyzerTest: tests=3 failures=0 errors=0 skipped=0 time=0.036s
+com.lingmou.aicamera.ai.LightAnalyzerTest: tests=5 failures=0 errors=0 skipped=0 time=0.009s
+com.lingmou.aicamera.ai.LumaExtractorTest: tests=3 failures=0 errors=0 skipped=0 time=0.002s
+com.lingmou.aicamera.ai.SceneConfidenceEvaluatorTest: tests=4 failures=0 errors=0 skipped=0 time=0.006s
+com.lingmou.aicamera.ai.SceneLabelMapperTest: tests=3 failures=0 errors=0 skipped=0 time=0.006s
+com.lingmou.aicamera.camera.AiAnalysisSizeSelectorTest: tests=2 failures=0 errors=0 skipped=0 time=0.000s
+com.lingmou.aicamera.camera.CameraAfTrackerTest: tests=10 failures=0 errors=0 skipped=0 time=0.016s
+com.lingmou.aicamera.camera.CameraCatalogTest: tests=6 failures=0 errors=0 skipped=0 time=0.004s
+com.lingmou.aicamera.camera.CameraControlMathTest: tests=5 failures=0 errors=0 skipped=0 time=0.003s
+com.lingmou.aicamera.camera.CameraSizeSelectorTest: tests=6 failures=0 errors=0 skipped=0 time=0.002s
+com.lingmou.aicamera.camera.CameraStateMachineTest: tests=6 failures=0 errors=0 skipped=0 time=0.001s
+com.lingmou.aicamera.camera.PhysicalRouteTest: tests=7 failures=0 errors=0 skipped=0 time=0.006s
+com.lingmou.aicamera.camera.PreviewTransformTest: tests=21 failures=0 errors=0 skipped=0 time=0.020s
+com.lingmou.aicamera.camera.ResourceRaceGuardTest: tests=4 failures=0 errors=0 skipped=0 time=0.559s
+com.lingmou.aicamera.camera.TouchFocusMapperTest: tests=7 failures=0 errors=0 skipped=0 time=0.001s
+com.lingmou.aicamera.media.PhotoSaverTest: tests=10 failures=0 errors=0 skipped=0 time=0.038s
+
+TOTAL: tests=162 failures=0 errors=0 skipped=0 classes=25

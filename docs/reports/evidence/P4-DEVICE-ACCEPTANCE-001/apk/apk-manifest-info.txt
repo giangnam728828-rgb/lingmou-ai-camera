@@ -1,0 +1,8 @@
+# 由 pyaxmlparser 解析 app-debug.apk 的合并 Manifest（本地实算）
+package: com.lingmou.aicamera
+application: 灵眸相机
+version_name: 0.1.0 version_code: 1
+min_sdk: 30
+target_sdk: 35
+permissions: ['com.lingmou.aicamera.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', 'android.permission.CAMERA']
+activities: ['com.lingmou.aicamera.MainActivity', 'com.google.android.gms.common.api.GoogleApiActivity', 'androidx.activity.ComponentActivity', 'androidx.compose.ui.tooling.PreviewActivity']

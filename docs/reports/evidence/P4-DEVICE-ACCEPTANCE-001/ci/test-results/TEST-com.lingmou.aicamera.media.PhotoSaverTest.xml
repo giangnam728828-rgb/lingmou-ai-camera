@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.media.PhotoSaverTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.038">
+  <properties/>
+  <testcase name="successfulInsertWriteAndPublishReturnsSavedPhoto" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.016"/>
+  <testcase name="insertFailureDoesNotWriteOrPublish" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.001"/>
+  <testcase name="writeFailureDeletesPendingRecordAndPreservesError" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.0"/>
+  <testcase name="publishUpdateReturningZeroIsTreatedAsFailureAndCleansUp" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.005"/>
+  <testcase name="outputStreamOpenFailureDeletesPendingRecord" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.0"/>
+  <testcase name="cleanupFailureIsRecordedWithoutHidingOriginalPublishFailure" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.009"/>
+  <testcase name="cleanupFailureIsRecordedWhenUpdateThrowsOriginalException" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.001"/>
+  <testcase name="publishUpdateThrowingIsPropagatedAndCleansUp" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.0"/>
+  <testcase name="consecutiveSavesUseDifferentNames" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.0"/>
+  <testcase name="nonIoPublishExceptionBecomesIoExceptionWithCauseAndSuppressedCleanup" classname="com.lingmou.aicamera.media.PhotoSaverTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

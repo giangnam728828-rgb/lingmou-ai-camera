@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.AiFailurePolicyTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.01">
+  <properties/>
+  <testcase name="aiSessionFallbackKeepsTraditionalCaptureStateMachineUsable" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.002"/>
+  <testcase name="singleFrameInferenceFailureDoesNotDisableAi" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.005"/>
+  <testcase name="userCanReEnableAiAfterFallbackAndSessionPlanRetriesWithAiOutput" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.001"/>
+  <testcase name="frameInputFailuresAreFrameScopedUntilRepeated" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.001"/>
+  <testcase name="repeatedInferenceFailuresReachExplicitDegradeThreshold" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.001"/>
+  <testcase name="modelInitializationFailureDegradesImmediately" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.0"/>
+  <testcase name="watchdogExpiryRequiresRepeatedPatternBeforeDegrade" classname="com.lingmou.aicamera.ai.AiFailurePolicyTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

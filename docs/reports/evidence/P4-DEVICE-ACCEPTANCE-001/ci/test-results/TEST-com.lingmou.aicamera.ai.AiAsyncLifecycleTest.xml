@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" tests="12" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.085">
+  <properties/>
+  <testcase name="faceFailureAfterLabelSuccessStillClosesImage" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.025"/>
+  <testcase name="labelSuccessThenFaceSuccessClosesImageExactlyOnce" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.011"/>
+  <testcase name="watchdogExpiryDoesNotCloseImageBeforeUnderlyingTaskFinishes" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.007"/>
+  <testcase name="releaseActionRunsOnlyWithFirstFinish" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.0"/>
+  <testcase name="duplicateTaskCallbacksDoNotDoubleCloseResourceOrDoubleReleasePermit" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.002"/>
+  <testcase name="canceledTaskClosesImageExactlyOnce" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.001"/>
+  <testcase name="staleGenerationStillReleasesResourceEvenThoughEngineWouldIgnoreUiUpdate" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.001"/>
+  <testcase name="executorRejectionClosesImageAndReleasesFrameGateBusyState" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.001"/>
+  <testcase name="watchdogAndTaskCompletionRaceProduceExactlyOneTerminalOutcome" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.029"/>
+  <testcase name="underlyingTaskFailureAfterWatchdogStillReleasesResource" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.001"/>
+  <testcase name="labelFailureClosesImageAndDoesNotStartFaceTask" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.001"/>
+  <testcase name="jobFinishIsExactlyOnceUnderRacingOrDuplicateCalls" classname="com.lingmou.aicamera.ai.AiAsyncLifecycleTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

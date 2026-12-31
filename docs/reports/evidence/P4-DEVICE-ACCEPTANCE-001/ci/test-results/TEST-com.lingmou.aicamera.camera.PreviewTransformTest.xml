@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.camera.PreviewTransformTest" tests="21" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.02">
+  <properties/>
+  <testcase name="parserRejectsMalformedMatrices" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.001"/>
+  <testcase name="textureViewMatrixWithPlatformTransformAlwaysProducesDesiredOfficialDisplay" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.01"/>
+  <testcase name="backRegressionUnchangedByFrontFix" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.001"/>
+  <testcase name="sixteenByNineAndFourByThreeCenterCropWithOfficialChain" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="displayRotationAndCameraSwitchProduceNewTransforms" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="desiredTotalMatchesOfficialRuleForAllSensorsDisplaysAndFacings" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.001"/>
+  <testcase name="api33AndApi30FallbackMirrorPoliciesMatchExpectations" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.001"/>
+  <testcase name="displayCompensationIsCounterClockwiseDisplayRotation" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="platformTransformWithMismatchedBufferSizeIsIgnored" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="platformSourceDimensionsSwapForSensor90And270Only" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="backTouchFocusCornersCenterAndSymmetryUseSharedChain" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="expectedPlatformTransformMatchesAospFrontAndBackForAllSensors" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="frontPlatformMatricesRotatedUnrotatedMirroredUnmirroredAllMapToSameDesiredTotal" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="parserConvertsDocumentedSurfaceTextureMatricesToPlatformTransforms" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.001"/>
+  <testcase name="frontFourCornerMappingsAndTouchFocusMatchAospForAllDisplayRotations" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="frontTouchFocusCornersCenterAndSymmetryUseSharedChain" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.002"/>
+  <testcase name="boundaryAndInvalidInputsAreSafe" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="nonFullArrayCropRegionMapsTouchIntoDisplayedCrop" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.001"/>
+  <testcase name="frontSensor90AndBackSensor90KeepDistinctMirrorMappings" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="relativeRotationIsClockwiseBySensorForBothFacings" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <testcase name="officialPlatformTransformLeavesOnlyDisplayCompensationInAppMatrix" classname="com.lingmou.aicamera.camera.PreviewTransformTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
