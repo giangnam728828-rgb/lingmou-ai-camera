@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "LingmouAiCamera"
 include(":app")
+include(":camera-probe")

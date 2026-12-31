@@ -12,24 +12,34 @@
 
 ## 当前阶段
 
-当前为 **P1｜GitHub 仓库创建与 Android 项目基础建设**。
+当前为 **P2｜vivo X300 Pro 相机能力侦察（诊断工具）**。P1 基础工程已合并到 `main`（PR #1）。
 
 ### 已建立
 
-- Kotlin + Jetpack Compose 工程骨架
-- 独立包名、应用名称、图标和相机权限入口
+- 正式应用模块 `:app`：Kotlin + Jetpack Compose 工程骨架、独立包名、应用名称、图标和相机权限入口（P1 基础工程，不含正式拍摄功能）
+- 独立诊断应用模块 `:camera-probe`：`applicationId = com.lingmou.aicamera.probe`，应用名“灵眸相机能力诊断”，仅使用 Android 公开 Camera2 API 读取能力并执行用户主动触发的预览/JPEG/AF/手动曝光/RAW 测试，可导出 JSON 与 Markdown 报告（详见 `camera-probe/`）
 - Gradle Wrapper、版本目录、JVM/Compose 测试入口
 - Android CI、Debug 构建、lint 和密钥扫描工作流
-- P1 任务书：`docs/tasks/P1-001-android-foundation.md`
-- P1 收尾交付报告：`docs/reports/P1-CLOSE-001-delivery-report.md`
+- P1 任务书与收尾交付报告：`docs/tasks/P1-001-android-foundation.md`、`docs/reports/P1-CLOSE-001-delivery-report.md`
+- P2 任务书：`docs/tasks/P2-X300-CAPABILITY-001.md`
+- P2 交付报告：`docs/reports/P2-X300-CAPABILITY-001-delivery-report.md`
 
 ### 尚未完成
 
-- P2 vivo X300 Pro 硬件能力侦察
+- P2 vivo X300 Pro 真机能力验证（需用户在真机安装诊断 APK 并导出报告，见交付报告“真机未执行项目”）
 - P3 Camera2 预览和拍摄引擎
 - P4 及后续 AI 摄影能力
 
-> 本阶段不包含 Camera2 取景、镜头切换、AI 分析或一键拍摄，当前 APK 仅用于验证工程基础能力。
+> 当前正式 APP（`:app`）仍不包含 Camera2 取景、镜头切换、AI 分析或一键拍摄；`:camera-probe` 仅为诊断工具，不进入正式拍摄流程。
+
+## 模块说明
+
+| 模块 | 包名/applicationId | 应用名 | 说明 |
+| --- | --- | --- | --- |
+| `:app` | `com.lingmou.aicamera` | 灵眸相机 | 正式应用（P1 基础工程） |
+| `:camera-probe` | `com.lingmou.aicamera.probe` | 灵眸相机能力诊断 | P2 相机能力诊断工具，独立安装、独立运行 |
+
+诊断工具隐私边界：数据仅在本机采集；不上传照片；不需要互联网（Manifest 未声明 `INTERNET` 权限）；测试图片仅保存在应用私有目录；报告不包含 IMEI、序列号、Android ID 等设备唯一标识。
 
 ## 本地开发
 
@@ -37,10 +47,8 @@
 
 ```bash
 ./gradlew --version
-./gradlew testDebugUnitTest
-./gradlew lintDebug
-./gradlew assembleDebug
-./gradlew assembleDebugAndroidTest
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :camera-probe:testDebugUnitTest :camera-probe:lintDebug :camera-probe:assembleDebug
 ```
 
 如果工作目录禁止直接执行脚本，可改用 `sh ./gradlew`。在 Linux ARM64 上需要兼容 SDK 35 的原生 AAPT2，可通过命令行的 `-Pandroid.aapt2FromMavenOverride=/path/to/aapt2` 指定。请勿提交本机路径。
@@ -50,30 +58,34 @@
 Android CI（`.github/workflows/android.yml`）在 push 到 `main` / `feat/**` 以及指向 `main` 的 Pull Request 上运行，执行：
 
 ```bash
-./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --continue --stacktrace --no-daemon
+./gradlew \
+  :app:testDebugUnitTest \
+  :app:lintDebug \
+  :app:assembleDebug \
+  :app:assembleDebugAndroidTest \
+  :camera-probe:testDebugUnitTest \
+  :camera-probe:lintDebug \
+  :camera-probe:assembleDebug \
+  --continue --stacktrace --no-daemon
 ```
 
-所需的设备端仪器测试（`connectedDebugAndroidTest`）不在 CI 中运行，需要连接并授权 Android 设备或启动模拟器后手动执行：
-
-```bash
-./gradlew connectedDebugAndroidTest
-```
-
-**截至 P1 收尾（2026-12-31），`connectedDebugAndroidTest` 尚未在真实设备或模拟器上执行**；CI 成功仅代表单元测试、lint 与 APK 编译通过，不代表仪器测试或真机验收通过。
+设备端仪器测试（`connectedDebugAndroidTest`）不在 CI 中运行，需要连接并授权 Android 设备或启动模拟器后手动执行。**截至 P2 开发完成，`connectedDebugAndroidTest` 未在真实设备或模拟器上执行**；CI 成功仅代表单元测试、lint 与 APK 编译通过，不代表仪器测试、真机能力或拍摄验收通过。
 
 ## Artifact 下载
 
-每次 Android CI 运行在步骤末尾上传两份 Artifact，保留 **14 天**；上传步骤使用 `if: always()`，Gradle 失败时也会尽力保留已生成的产物：
+每次 Android CI 运行上传以下 Artifact（保留 **14 天**；上传步骤使用 `if: always()`，Gradle 失败时也尽力保留已生成产物）：
 
 | Artifact 名称 | 内容 |
 | --- | --- |
-| `lingmou-debug-apks` | `app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`（缺失时上传步骤报错） |
-| `test-lint-reports` | 单元测试报告（`app/build/reports/tests/testDebugUnitTest`、`app/build/test-results/testDebugUnitTest`）与 Lint 报告（`app/build/reports/lint-results-debug.html` / `.txt`） |
+| `lingmou-debug-apks` | 正式 APP：`app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`（缺失时上传报错） |
+| `test-lint-reports` | 正式 APP：单元测试报告与 Lint 报告（HTML/TXT） |
+| `lingmou-camera-probe-debug-apk` | 诊断 APP：`camera-probe/build/outputs/apk/debug/camera-probe-debug.apk`（P2 新增） |
+| `camera-probe-test-lint-reports` | 诊断 APP：单元测试报告与 Lint 报告（P2 新增） |
 
 下载方式（任选其一）：
 
 - 打开对应 Actions 运行页面，在页面底部 **Artifacts** 区域下载；
-- 命令行：`gh run download <run-id> -n lingmou-debug-apks`（或 `-n test-lint-reports`）；
+- 命令行：`gh run download <run-id> -n lingmou-camera-probe-debug-apk`（或其他 Artifact 名称）；
 - REST API：`GET /repos/giangnam728828-rgb/lingmou-ai-camera/actions/runs/<run-id>/artifacts` 获取下载地址（需认证）。
 
 `Secret Scan` 工作流（`.github/workflows/secret-scan.yml`）同样在 push 与 PR 上运行，产物 `gitleaks-results.sarif` 由 gitleaks action 上传。
@@ -88,7 +100,8 @@ Android CI（`.github/workflows/android.yml`）在 push 到 `main` / `feat/**` �
 ## 已知未验证项与警告
 
 - `connectedDebugAndroidTest` 未在真机/模拟器执行（无可用设备）。
-- Lint：CI 报告 `0 errors, 28 warnings`（27 条为依赖/AGP 有新版本的 `GradleDependency` / `AndroidGradlePluginVersion` 提示，1 条为 `OldTargetApi` 提示；本地构建因依赖索引缓存差异报告 3 条同类提示）。均为非阻塞提示，按基线保留，不擅自升级依赖。
+- `:camera-probe` 的预览、JPEG、AF、手动曝光/ISO、RAW 运行时测试尚未在 vivo X300 Pro 真机上运行，相关结果以真机导出报告为准；无真机数据前不得宣称任何机型能力。
+- 正式 APP Lint：CI 报告 `0 errors, 28 warnings`（多为依赖/AGP 有新版本的提示，另有 `OldTargetApi`）；诊断 APP Lint：`0 errors, 0 warnings`（本地验证）。均为非阻塞提示，按基线保留，不擅自升级依赖。
 - 仓库暂无 `LICENSE`（用户决定暂不添加）。
 
-具体验收边界见 [P1 任务书](docs/tasks/P1-001-android-foundation.md)，P1 收尾记录见 [P1-CLOSE-001 交付报告](docs/reports/P1-CLOSE-001-delivery-report.md)。未经阶段验收，不进入下一阶段。
+具体验收边界见各阶段任务书（`docs/tasks/`）与交付报告（`docs/reports/`）。未经阶段验收，不进入下一阶段。

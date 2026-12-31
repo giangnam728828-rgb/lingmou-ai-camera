@@ -30,7 +30,16 @@ jobs:
           test -s gradle/wrapper/gradle-wrapper.jar
           ./gradlew --version | grep -Fx 'Gradle 8.9'
       - name: Run unit tests and lint, build debug and test APKs
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --continue --stacktrace --no-daemon
+        run: >-
+          ./gradlew
+          :app:testDebugUnitTest
+          :app:lintDebug
+          :app:assembleDebug
+          :app:assembleDebugAndroidTest
+          :camera-probe:testDebugUnitTest
+          :camera-probe:lintDebug
+          :camera-probe:assembleDebug
+          --continue --stacktrace --no-daemon
       - name: Upload debug and androidTest APK artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,5 +60,25 @@ jobs:
             app/build/test-results/testDebugUnitTest
             app/build/reports/lint-results-debug.html
             app/build/reports/lint-results-debug.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload camera-probe debug APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lingmou-camera-probe-debug-apk
+          path: camera-probe/build/outputs/apk/debug/camera-probe-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload camera-probe test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: camera-probe-test-lint-reports
+          path: |
+            camera-probe/build/reports/tests/testDebugUnitTest
+            camera-probe/build/test-results/testDebugUnitTest
+            camera-probe/build/reports/lint-results-debug.html
+            camera-probe/build/reports/lint-results-debug.txt
           if-no-files-found: warn
           retention-days: 14
