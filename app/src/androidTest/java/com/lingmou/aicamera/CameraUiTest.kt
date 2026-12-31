@@ -10,6 +10,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import com.lingmou.aicamera.ai.AiStatus
+import com.lingmou.aicamera.ai.AiViewState
+import com.lingmou.aicamera.ai.NormalizedRect
 import com.lingmou.aicamera.camera.CameraState
 import com.lingmou.aicamera.camera.FocusUiState
 import com.lingmou.aicamera.camera.LensFacing
@@ -91,7 +94,11 @@ class CameraUiTest {
         composeRule.onNodeWithTag("switch-camera-button").assertIsDisplayed()
         composeRule.onNodeWithTag("zoom-slider").assertIsDisplayed()
         composeRule.onNodeWithTag("ev-slider").assertIsDisplayed()
-        composeRule.onNodeWithText("AI 分析将在后续阶段接入").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai-status-panel").assertIsDisplayed()
+        composeRule.onNodeWithText("当前场景：正在识别").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai-toggle-button").assertIsDisplayed()
+        composeRule.onNodeWithTag("grid-toggle-button").assertIsDisplayed()
+        composeRule.onNodeWithTag("composition-grid").assertDoesNotExist()
         composeRule.onNodeWithText("后摄").assertIsDisplayed()
         // F-04: no diagnostics controls/panel/raw fields in the normal shooting UI.
         composeRule.onNodeWithTag("physical-route-panel").assertDoesNotExist()
@@ -101,6 +108,85 @@ class CameraUiTest {
         composeRule.onNodeWithText("ID 0", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("physicalResult", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("session", substring = true).assertDoesNotExist()
+    }
+
+
+    @Test
+    fun aiPanelShowsSceneAdviceOverlaysAndToggleCallbacks() {
+        var aiToggles = 0
+        var gridToggles = 0
+        val state = previewingState().copy(
+            aiGridEnabled = true,
+            aiState = AiViewState(
+                enabled = true,
+                available = true,
+                status = AiStatus.ACTIVE,
+                sceneText = "人像",
+                primaryAdvice = "主体较居中，可略向右调整",
+                compositionAdvice = "主体较居中，可略向右调整",
+                faces = listOf(NormalizedRect(0.2f, 0.2f, 0.4f, 0.5f)),
+                horizonTiltDegrees = 3.2f,
+            ),
+        )
+        composeRule.setContent {
+            CameraScreenContent(
+                state = state,
+                onToggleAiAssist = { aiToggles++ },
+                onToggleAiGrid = { gridToggles++ },
+            )
+        }
+        composeRule.onNodeWithTag("ai-status-panel").assertIsDisplayed()
+        composeRule.onNodeWithText("当前场景：人像").assertIsDisplayed()
+        composeRule.onNodeWithText("构图建议：主体较居中，可略向右调整").assertIsDisplayed()
+        composeRule.onNodeWithTag("composition-grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai-face-overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai-horizon-overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai-toggle-button").performClick()
+        composeRule.onNodeWithTag("grid-toggle-button").performClick()
+        assertEquals(1, aiToggles)
+        assertEquals(1, gridToggles)
+    }
+
+    @Test
+    fun aiUnavailableShowsFallbackMessageWithoutOverlays() {
+        val state = previewingState().copy(
+            aiState = AiViewState(
+                enabled = true,
+                available = false,
+                status = AiStatus.UNAVAILABLE,
+                sceneText = "AI 分析暂不可用",
+                unavailableMessage = "AI 分析暂不可用，传统相机继续可用",
+                faces = listOf(NormalizedRect(0.2f, 0.2f, 0.4f, 0.5f)),
+                horizonTiltDegrees = 2f,
+            ),
+        )
+        composeRule.setContent { CameraScreenContent(state = state) }
+        composeRule.onNodeWithTag("ai-unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("AI 分析暂不可用，传统相机继续可用").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai-face-overlay").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai-horizon-overlay").assertDoesNotExist()
+        composeRule.onNodeWithTag("shutter-button").assertIsDisplayed()
+    }
+
+    @Test
+    fun aiOffHidesAiPanelAndOverlaysWhileGridToggleStaysIndependent() {
+        val state = previewingState().copy(
+            aiGridEnabled = true,
+            aiState = AiViewState(
+                enabled = false,
+                available = true,
+                status = AiStatus.OFF,
+                sceneText = "AI 辅助已关闭",
+                faces = listOf(NormalizedRect(0.2f, 0.2f, 0.4f, 0.5f)),
+                horizonTiltDegrees = 2f,
+            ),
+        )
+        composeRule.setContent { CameraScreenContent(state = state) }
+        composeRule.onNodeWithTag("ai-status-panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai-face-overlay").assertDoesNotExist()
+        composeRule.onNodeWithTag("ai-horizon-overlay").assertDoesNotExist()
+        composeRule.onNodeWithTag("composition-grid").assertIsDisplayed()
+        composeRule.onNodeWithText("AI 辅助：关闭").assertIsDisplayed()
     }
 
     @Test

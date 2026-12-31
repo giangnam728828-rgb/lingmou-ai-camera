@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.camera.CameraAfTrackerTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.016">
+  <properties/>
+  <testcase name="resultsBeforeTriggerFrameAreRejectedEvenIfLate" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.001"/>
+  <testcase name="triggerStartedFrameNumberIsAuthoritativeBoundary" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <testcase name="missingAndNegativeFrameNumbersAreNeverAttributedToTrigger" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <testcase name="normalSuccessPathStillSucceeds" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <testcase name="afStateNameMapsKnownValues" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.01"/>
+  <testcase name="notFocusedLockedAfterTriggerIsFailure" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <testcase name="captureFailureIsAuthoritativeOverLaterFocusedLockedAndScanning" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <testcase name="failureReasonMappingKeepsUnknownRawCode" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.005"/>
+  <testcase name="previewResultBeforeTriggerBoundaryCannotDeclareCompletion" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <testcase name="scanningOnlyYieldsContinuousScanningOrTimeoutNeverSuccess" classname="com.lingmou.aicamera.camera.CameraAfTrackerTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

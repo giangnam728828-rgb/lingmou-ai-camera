@@ -51,6 +51,7 @@ data class CameraCapabilities(
     val activeArray: SensorRect?,
     val previewSizes: List<SizeI>,
     val jpegSizes: List<SizeI>,
+    val analysisSizes: List<SizeI> = emptyList(),
     val afModes: List<String>,
     val aeModes: List<String>,
     val awbModes: List<String>,

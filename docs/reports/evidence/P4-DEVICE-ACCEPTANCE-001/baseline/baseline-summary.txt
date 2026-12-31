@@ -1,0 +1,15 @@
+# 基线（采集于 2026-12-31T15:44:12Z）
+origin/main                                   dacaeb1b11b67cd845f216f793a02aa9b20a23be
+origin/feat/p3-camera2-engine                 415c4ea3742cc55ca3ebf4ac82ec41fdc21144d8
+origin/feat/p4-ai-assist-001 (HEAD)           bce4e9ed05343aecceec218daeaf3cc861ee87eb
+PR #4 head_sha (GitHub API)                   bce4e9ed05343aecceec218daeaf3cc861ee87eb
+PR #4 state / merged                          open False
+PR #4 base.ref / base.sha                     feat/p3-camera2-engine 415c4ea3742cc55ca3ebf4ac82ec41fdc21144d8
+run 52990701830 conclusion                    completed success bce4e9ed05343aecceec218daeaf3cc861ee87eb
+
+# 工作区状态
+$ git status --porcelain --untracked-files=no   # 已跟踪文件无改动
+(empty = 已跟踪文件无改动)
+$ git status --porcelain                        # 写入本任务证据后仅新增证据目录
+?? docs/reports/evidence/
+# 说明：克隆完成时执行 git status --porcelain 结果为空（clean）；当前仅新增本任务证据与报告文件。

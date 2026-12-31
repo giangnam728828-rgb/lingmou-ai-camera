@@ -3,6 +3,8 @@ package com.lingmou.aicamera.ui.camera
 import android.app.Application
 import android.graphics.SurfaceTexture
 import androidx.lifecycle.AndroidViewModel
+import com.lingmou.aicamera.ai.AiUiReducer
+import com.lingmou.aicamera.ai.AiViewState
 import com.lingmou.aicamera.camera.Camera2Engine
 import com.lingmou.aicamera.camera.CameraCapabilities
 import com.lingmou.aicamera.camera.CameraEngine
@@ -49,6 +51,8 @@ data class CameraUiState(
     val physicalCameraIds: List<String> = emptyList(),
     val physicalRouteResults: Map<String, PhysicalRouteResult> = emptyMap(),
     val physicalRouteTesting: Boolean = false,
+    val aiState: AiViewState = AiUiReducer.initial(true),
+    val aiGridEnabled: Boolean = false,
 ) {
     val isCapturing: Boolean get() = state == CameraState.CAPTURING
     val canCapture: Boolean get() = state == CameraState.PREVIEWING
@@ -165,6 +169,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             override fun onMessage(message: String) {
                 _uiState.update { it.copy(message = message) }
             }
+
+            override fun onAiStateChanged(state: AiViewState) {
+                _uiState.update { it.copy(aiState = state) }
+            }
         })
     }
 
@@ -254,6 +262,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearMessage() {
         _uiState.update { it.copy(message = null) }
+    }
+
+    fun toggleAiAssist() {
+        val current = _uiState.value
+        val enabled = !current.aiState.enabled
+        val supported = current.capabilities?.analysisSizes?.isNotEmpty() != false
+        _uiState.update { it.copy(aiState = AiUiReducer.onToggle(it.aiState, enabled, supported)) }
+        engine.setAiAssistEnabled(enabled)
+    }
+
+    fun toggleAiGrid() {
+        _uiState.update { it.copy(aiGridEnabled = !it.aiGridEnabled) }
     }
 
     override fun onCleared() {

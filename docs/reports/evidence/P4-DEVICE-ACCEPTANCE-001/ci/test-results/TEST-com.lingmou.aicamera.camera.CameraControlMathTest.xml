@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.camera.CameraControlMathTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.003">
+  <properties/>
+  <testcase name="zoomRatioClampsToDeviceRangeAndRejectsInvalidValues" classname="com.lingmou.aicamera.camera.CameraControlMathTest" time="0.0"/>
+  <testcase name="exposureIndexClampsAndMapsToEvFromDeviceCapability" classname="com.lingmou.aicamera.camera.CameraControlMathTest" time="0.001"/>
+  <testcase name="cropRegionForZoomStaysInsideActiveArray" classname="com.lingmou.aicamera.camera.CameraControlMathTest" time="0.0"/>
+  <testcase name="exposureNearestIndexUsesStepAndRange" classname="com.lingmou.aicamera.camera.CameraControlMathTest" time="0.001"/>
+  <testcase name="zoomCapabilityFromPrefersZoomRatioKeyAndFallsBackToCropArray" classname="com.lingmou.aicamera.camera.CameraControlMathTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

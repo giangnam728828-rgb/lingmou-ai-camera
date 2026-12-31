@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.lingmou.aicamera.camera.TouchFocusMapperTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-31T15:30:12" hostname="runnervmtxfie" time="0.001">
+  <properties/>
+  <testcase name="invalidInputsReturnNull" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.001"/>
+  <testcase name="clampCropRegionFallsBackAndClampsInsideActiveArray" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.0"/>
+  <testcase name="cropRegionRestrictsMappingToNonFullActiveArrayCrop" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.0"/>
+  <testcase name="outOfRangeBufferPointsClampInsideArray" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.0"/>
+  <testcase name="focusRectIsCenteredAndClampedInsideActiveArray" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.0"/>
+  <testcase name="invalidActiveArrayReturnsUnchangedRect" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.0"/>
+  <testcase name="bufferCoordinatesMapToActiveArrayPixels" classname="com.lingmou.aicamera.camera.TouchFocusMapperTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

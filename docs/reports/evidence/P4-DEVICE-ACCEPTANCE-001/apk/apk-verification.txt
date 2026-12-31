@@ -1,0 +1,23 @@
+# APK 校验（下载自 GitHub Actions，本地实算）
+采集时间 (UTC): 2026-12-31T15:43:56Z
+
+source_run_id: 52990701830
+source_run_head_sha: bce4e9ed05343aecceec218daeaf3cc861ee87eb
+artifact_id: 18339999761
+artifact_name: lingmou-debug-apks
+
+[artifact zip]
+path: lingmou-debug-apks.zip
+size_bytes: 49874429
+sha256: 10f43b601f76499f6594f4bb435b0d3b3b645b48d02b1459da4db1ea643f26ff
+
+[app-debug.apk]
+size_bytes: 112632713
+sha256: 051ccf580344dd2eb5a2c553ff234e86c72d95d0e5ad3bbea7d587f0319f0c24
+task_expected_sha256: 051ccf580344dd2eb5a2c553ff234e86c72d95d0e5ad3bbea7d587f0319f0c24
+task_expected_size_bytes: 112632713
+match: sha256=YES size=YES
+
+[app-debug-androidTest.apk]
+size_bytes: 2176168
+sha256: 6af7faf14a89ba1507f4b1017ae3f1eacf5046bd38b36e5ffda89591a63522aa

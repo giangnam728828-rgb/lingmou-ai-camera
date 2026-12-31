@@ -1,6 +1,7 @@
 package com.lingmou.aicamera.camera
 
 import android.graphics.SurfaceTexture
+import com.lingmou.aicamera.ai.AiViewState
 
 /**
  * Contract between the Compose/ViewModel layer and the Camera2 implementation. The UI never sees a
@@ -19,6 +20,7 @@ interface CameraEngine : AutoCloseable {
         fun onError(failure: CameraFailure)
         fun onPhysicalRouteUpdated(result: PhysicalRouteResult)
         fun onMessage(message: String)
+        fun onAiStateChanged(state: AiViewState)
     }
 
     fun setListener(listener: Listener?)
@@ -38,5 +40,6 @@ interface CameraEngine : AutoCloseable {
     fun setExposureCompensation(index: Int)
     fun retry()
     fun testPhysicalRoute(physicalCameraId: String)
+    fun setAiAssistEnabled(enabled: Boolean)
     override fun close()
 }

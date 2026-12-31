@@ -49,6 +49,40 @@ object CameraSizeSelector {
     }
 }
 
+
+/**
+ * Selects a low-resolution YUV_420_888 analysis size for on-device AI. Prefers roughly 640x480
+ * (4:3) or 640x360 (16:9) matching the preview aspect ratio; never assumes a fixed size is
+ * supported. Falls back to the closest aspect/least pixels reported by the device, or null when
+ * the device reports no YUV analysis sizes.
+ */
+object AiAnalysisSizeSelector {
+    private const val TARGET_LONG_EDGE = 640
+    private const val PREFERRED_MAX_PIXELS = 1280L * 960L
+
+    fun selectAnalysisSize(
+        sizes: List<SizeI>,
+        previewWidth: Int,
+        previewHeight: Int,
+    ): SizeI? {
+        val valid = sizes.filter { it.isValid }
+        if (valid.isEmpty()) return null
+        val previewLong = maxOf(previewWidth, previewHeight).toFloat()
+        val previewShort = minOf(previewWidth, previewHeight).toFloat()
+        val targetAspect = if (previewShort > 0f) previewLong / previewShort else 16f / 9f
+        val within = valid.filter { it.pixels <= PREFERRED_MAX_PIXELS }.ifEmpty { valid }
+        return within.minByOrNull { size ->
+            val longEdge = maxOf(size.width, size.height).toFloat()
+            val shortEdge = minOf(size.width, size.height).toFloat()
+            val aspect = longEdge / shortEdge
+            val aspectError = kotlin.math.abs(aspect - targetAspect)
+            val sizeError = kotlin.math.abs(longEdge - TARGET_LONG_EDGE) / TARGET_LONG_EDGE
+            // Aspect mismatch is dominant; among same-aspect sizes prefer ~640 long edge.
+            aspectError * 8f + sizeError + (shortEdge / longEdge - 1f / targetAspect) * 0.5f
+        }
+    }
+}
+
 object ExposureMath {
     fun clampIndex(index: Int, cap: EvCapability): Int = cap.clampIndex(index)
 
