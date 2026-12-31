@@ -428,11 +428,101 @@ CI 运行：Android CI **`52910587503`**（PR 事件，success）；运行页面
 
 ---
 
-## 11. 审计与合并状态
+## 11. P2-AUDIT-FIX-004 修正记录：CaptureFailure 诊断信息完整性（当前有效版本）
+
+### 11.1 修正提交与 CI
+
+- 修正提交：`2a3441de5cfa1392f4665a62214bb64e1c53a07e`（`feat(p2): record capture failure diagnostics in af probe`）
+- 父提交：`66606af8aabbce67c1a96e049f962a126ab81de8`；分支：`feat/p2-x300-capability-probe`；PR #2 保持 open、未合并
+- 修改文件：
+  - 新增 `camera-probe/src/main/java/com/lingmou/aicamera/probe/CaptureFailureMapper.kt`（`CaptureFailureInfo` 纯 Kotlin 数据结构 + `CaptureFailureMapper`）
+  - 修改 `camera-probe/src/main/java/com/lingmou/aicamera/probe/CameraRuntimeTester.kt`（仅 `runAfTest` 的 `triggerCallback.onCaptureFailed`、notes 与 `AfCaptureFailed` errorMessage）
+  - 新增 `camera-probe/src/test/java/com/lingmou/aicamera/probe/CaptureFailureMapperTest.kt`（6 条单测）
+- 未修改 `app/**`、`applicationId`、Gradle/Kotlin/AGP/依赖、`main`、现有 AF 帧边界判定规则、Secret Scan 策略
+- CI（修正提交 `2a3441d`）：
+
+| 工作流 | 事件 | 运行编号 | 结果 |
+|---|---|---|---|
+| Android CI | pull_request | `52911975566` | success |
+| Android CI | push | `52911970562` | success |
+| Secret Scan | pull_request | `52911975558` | success |
+| Secret Scan | push | `52911970607` | success |
+
+### 11.2 修正内容
+
+在 `triggerCallback.onCaptureFailed(session, request, failure)` 中读取并记录 Android 公开 `CaptureFailure` 字段：
+
+| 字段 | 读取 API | 记录位置 |
+|---|---|---|
+| 失败原因 | `failure.reason` → `CaptureFailureMapper.reasonName()`：`0 → REASON_ERROR`、`1 → REASON_FLUSHED`、其他 → `UNKNOWN(<原始数值>)` | `CaptureFailureInfo.reason`、`reasonCode`；notes `captureFailure=...`；errorMessage `captureFailureReason` / `captureFailureReasonCode` |
+| 失败帧号 | `failure.frameNumber` | `CaptureFailureInfo.frameNumber`；notes 与 errorMessage 的 `frameNumber` / `captureFailureFrameNumber` |
+| 请求序列 ID | `failure.sequenceId` | `CaptureFailureInfo.sequenceId`；notes 与 errorMessage 的 `sequenceId` / `captureFailureSequenceId` |
+| 是否已捕获图像 | `failure.wasImageCaptured()` | `CaptureFailureInfo.imageCaptured`；notes 与 errorMessage 的 `imageCaptured` / `captureFailureImageCaptured` |
+
+- 诊断信息存入 `RuntimeTestResult.notes`（`captureFailure=...` 或未收到失败回调时 `captureFailure=none`），并写入 `status=failed`、`errorType=AfCaptureFailed` 的 `errorMessage`。
+- 失败判定规则保持不变：`afTracker.onTriggerCaptureFailed()` 仍使 `classify()` 返回 `Outcome.FAILED`，后续预览的 `FOCUSED_LOCKED` 不被接受；已有 trigger frame boundary 不变；失败帧号仅用于诊断，不作为对焦结果；正常 `FOCUSED_LOCKED` 成功路径不受影响。
+
+**报告中的 CaptureFailure 诊断示例**（由 `CaptureFailureMapper.fromRaw` 生成）：
+
+- `REASON_ERROR` 示例（reasonCode=0，frameNumber=123456，sequenceId=7，imageCaptured=false）：
+
+  - notes：`captureFailure=reason=REASON_ERROR; reasonCode=0; frameNumber=123456; sequenceId=7; imageCaptured=false`
+  - errorMessage：`triggerCaptureFailed=true; captureFailureReason=REASON_ERROR; captureFailureReasonCode=0; captureFailureFrameNumber=123456; captureFailureSequenceId=7; captureFailureImageCaptured=false; triggerFrameBoundary=...; terminalAfState=none; ...`
+
+- `REASON_FLUSHED` 示例（reasonCode=1，frameNumber=987654，sequenceId=42，imageCaptured=true）：
+
+  - notes：`captureFailure=reason=REASON_FLUSHED; reasonCode=1; frameNumber=987654; sequenceId=42; imageCaptured=true`
+  - errorMessage：`...captureFailureReason=REASON_FLUSHED; captureFailureReasonCode=1; captureFailureFrameNumber=987654; captureFailureSequenceId=42; captureFailureImageCaptured=true;...`
+
+- 未识别原因示例（reasonCode=9）：
+
+  - notes：`captureFailure=reason=UNKNOWN(9); reasonCode=9; frameNumber=100; sequenceId=3; imageCaptured=false`
+  - errorMessage 中含 `captureFailureReason=UNKNOWN(9); captureFailureReasonCode=9`
+
+### 11.3 单元测试
+
+新增 `CaptureFailureMapperTest` 6 条：
+
+1. `REASON_ERROR` 映射与记录（reason、reasonCode、frameNumber、sequenceId、imageCaptured、notes 文本）。
+2. `REASON_FLUSHED` 映射与记录。
+3. 未知原因 `9` / `-1` 保留原始数值并标记为 `UNKNOWN(...)`，notes 与 errorMessage 均包含原始 code。
+4. 帧号、序列 ID、imageCaptured 正确传递到 notes 与 errorMessage。
+5. 已失败的 AF 在失败帧号与后续 `FOCUSED_LOCKED` 预览同帧时仍保持 `Outcome.FAILED`（任何 AF 模式），`terminalAfState=null`。
+6. 正常 `FOCUSED_LOCKED` 成功路径仍为 `Outcome.SUCCESS`。
+
+合计 `:camera-probe` 单测 **57 条全部通过**（CaptureFailureMapper 6、AfFrameBoundaryTracker 15、CapabilityMapper 14、JsonWriter 5、ProbeMarkdown 4、ProbeReportSerialization 8、TimeoutRaceGuard 5），0 失败 / 0 跳过 / 0 错误。本地完整验证命令 exit 0（131 tasks），`:camera-probe` Lint `No issues found`，`:app` 单测 1/1、0 文件变更。
+
+### 11.4 重新生成的诊断 APK 与 Artifact（当前有效，取代第 10 节及更早版本）
+
+CI 运行：Android CI **`52911975566`**（PR 事件，success）；运行页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52911975566
+
+| Artifact | ID | 压缩包大小 | 到期时间（UTC） | 内容 |
+|---|---|---|---|---|
+| `lingmou-camera-probe-debug-apk` | `18306919921` | 8,520,190 字节 | 2027-01-14 05:57:16 | `camera-probe-debug.apk`（24,537,266 字节） |
+| `camera-probe-test-lint-reports` | `18308346095` | 42,862 字节 | 2027-01-14 05:57:18 | 诊断单测 57 条 XML/HTML、Lint HTML/TXT |
+| `lingmou-debug-apks` | `18307044414` | 9,214,383 字节 | 2027-01-14 05:57:14 | 正式 APP APK 与测试 APK |
+| `test-lint-reports` | `18307864183` | 30,199 字节 | 2027-01-14 05:57:16 | 正式 APP 单测与 Lint 报告 |
+
+**当前有效诊断 APK 实测**（从 Artifact `18306919921` 解压）：
+
+| 文件 | 大小（字节） | SHA-256 |
+|---|---|---|
+| `camera-probe-debug.apk` | 24,537,266 | `e4e993f75d64d33460d072f4a8dc9964aff3ae6605c4faee74ecfdcd46d60a78` |
+
+- Artifact zip SHA-256：`60cef376c2660ae679eb4c9683ec6bb95071a696975e891f4ccdd081d031449a`；报告 zip SHA-256：`3deb7d68ba381697f2c10336fb1b80df93c6a1bf4fa7e84f4a22d3358e01c514`
+- 下载：`gh run download 52911975566 -n lingmou-camera-probe-debug-apk`；API：`GET https://api.github.com/repos/giangnam728828-rgb/lingmou-ai-camera/actions/artifacts/18306919921/zip`
+- `aapt2`：包名 `com.lingmou.aicamera.probe`、应用名“灵眸相机能力诊断”、权限仅 `CAMERA`（无 `INTERNET`）
+- CI 测试：诊断单测 57 条全部通过；诊断 Lint `0 errors, 1 warning (OldTargetApi)`；正式 APP 单测 1 条通过
+- 此前 `a56caeaf…`（第 10 节）及更早版本均已被取代，不得用于真机验收
+
+---
+
+## 12. 审计与合并状态
+
 
 
 
 
 - 代码与文档提交在 `feat/p2-x300-capability-probe`，PR 目标为 `main`；`main` 未被直接修改，PR 未合并。
-- 状态：已在 P2-AUDIT-FIX-001（F-01～F-05）与 P2-AUDIT-FIX-002（AF 帧边界及失败回调权威性）基础上完成修正，**待主管 AI 再次独立审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
+- 状态：已完成 P2-AUDIT-FIX-001（F-01～F-05）、P2-AUDIT-FIX-002（AF 帧边界及失败回调权威性）、P2-AUDIT-FIX-004（CaptureFailure 诊断信息）修正，**待主管 AI 再次独立审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
 - 只有取得真实 vivo X300 Pro 导出的诊断报告（使用修正版 APK）并经主管 AI 审计通过后，才允许进入 P3 Camera2 正式引擎开发。
