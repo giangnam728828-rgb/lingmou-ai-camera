@@ -24,7 +24,7 @@
 | 5 | Artifact 保留期限 | 完成 | 两份 Artifact 均 `retention-days: 14`；实际到期时间 `2027-01-14T04:17:43Z` / `04:17:44Z` |
 | 6 | 失败时尽量保留诊断产物 | 完成 | Gradle 步骤增加 `--continue`；两个上传步骤均为 `if: always()`；APK 缺失时 `if-no-files-found: error`，报告缺失时 `warn` |
 | 7 | 更新 README（构建、测试、Artifact 下载、PR 流程） | 完成 | `README.md` 新增/更新"CI 与测试""Artifact 下载""PR 与分支保护""已知未验证项与警告" |
-| 8 | 检查 Actions 权限和第三方 Action 安全配置 | 完成（检查并记录，未擅自收紧） | 第 4.3 节 |
+| 8 | 检查 Actions 权限和第三方 Action 安全配置 | 完成；并修复 PR 事件下 Secret Scan 缺少 `GITHUB_TOKEN` 的失败 | 第 4.2、4.3 节 |
 | 9 | main 分支保护的具体配置证据或建议 | 完成（已实际配置） | 第 5 节的 API 设置返回与复核证据 |
 | 10 | 创建 feat → main 的正式 PR | 完成 | PR 地址见交付消息；PR 未合并 |
 
@@ -39,11 +39,12 @@
 | 文件 | 变更 | 说明 |
 |---|---|---|
 | `.github/workflows/android.yml` | 修改 | Gradle 步骤增加 `--continue`；新增两个 `actions/upload-artifact@v4` 上传步骤（`if: always()`、14 天保留） |
+| `.github/workflows/secret-scan.yml` | 修改（最小修正） | 为 gitleaks 步骤传入 `GITHUB_TOKEN`，工作流权限增加 `pull-requests: read`（PR 事件扫描必需；原配置在 PR 上失败，见 4.3） |
 | `README.md` | 修改 | 补充构建与测试、CI/Artifact 下载、PR/分支保护、已知未验证项与警告 |
 | `docs/audits/TAKEOVER-001.md` | 新增 | 归档 TAKEOVER-001 只读接手审计报告 |
 | `docs/reports/P1-CLOSE-001-delivery-report.md` | 新增 | 本交付报告 |
 
-未改动：`app/**` 全部源码与资源、`app/build.gradle.kts`、`gradle/libs.versions.toml`、`gradle/wrapper/**`、`settings.gradle.kts`、`build.gradle.kts`、`gradle.properties`、`docs/tasks/P1-001-android-foundation.md`、`.github/workflows/secret-scan.yml`。
+未改动：`app/**` 全部源码与资源、`app/build.gradle.kts`、`gradle/libs.versions.toml`、`gradle/wrapper/**`、`settings.gradle.kts`、`build.gradle.kts`、`gradle.properties`、`docs/tasks/P1-001-android-foundation.md`。
 
 PR 整体（`main..feat/p1-android-foundation`）在基线 3 个提交之上新增本报告所在提交及后续报告更新提交，未重写任何历史提交。
 
@@ -82,7 +83,7 @@ PR 整体（`main..feat/p1-android-foundation`）在基线 3 个提交之上新�
 - 新增 `Upload debug and androidTest APK artifacts`：`if: always()`，`actions/upload-artifact@v4`，名称 `lingmou-debug-apks`，路径 `app/build/outputs/apk/debug/app-debug.apk` 与 `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`，`if-no-files-found: error`，`retention-days: 14`。
 - 新增 `Upload unit test and lint reports`：`if: always()`，名称 `test-lint-reports`，路径为单元测试 HTML/XML 报告目录与 Lint `html`/`txt` 报告，`if-no-files-found: warn`，`retention-days: 14`。
 - 工作流级权限保持 `permissions: contents: read`，未扩大；未引入非官方 Action；触发条件未变。
-- 未改动 `secret-scan.yml`。
+- `secret-scan.yml` 仅做最小必要修正：`permissions` 增加 `pull-requests: read`（仍为只读，无写入权限），gitleaks 步骤增加 `env: GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}`。原因：gitleaks-action@v2 在 `pull_request` 事件下要求 GITHUB_TOKEN 才能读取 PR 提交，原配置在 PR 事件首次运行（run `52900343911`）失败并报 `GITHUB_TOKEN is now required to scan pull requests`；push 事件不受影响（原 push 运行均成功）。此项不改变扫描策略或 Action 版本。
 
 ### 4.2 安全配置检查（只读检查，除新增第一方 upload-artifact 外未改动）
 
@@ -91,10 +92,10 @@ PR 整体（`main..feat/p1-android-foundation`）在基线 3 个提交之上新�
 | Actions 启用 | `enabled=true` | 正常 |
 | 允许的 Action | `allowed_actions=all` | 范围偏宽（记录为风险与建议项，本次未改） |
 | 是否要求 Action 固定 SHA | `sha_pinning_required=false` | 未固定（记录为风险与建议项，本次未改） |
-| 工作流 token 权限 | 两个工作流均仅 `contents: read` | 最小权限 |
+| 工作流 token 权限 | Android CI：`contents: read`；Secret Scan：`contents: read` + `pull-requests: read`（PR 扫描必需，仍为只读） | 最小权限 |
 | 仓库 Secrets | 0 个 | 无需仓库密钥 |
 | 新增 Action | `actions/upload-artifact@v4`（GitHub 官方第一方） | 无第三方新增 |
-| 既有 Action | `actions/checkout@v4`、`actions/setup-java@v4`、`gradle/actions/setup-gradle@v4`、`gitleaks/gitleaks-action@v2` | 未变更；运行日志提示 Node 20 弃用警告（不失败） |
+| 既有 Action | `actions/checkout@v4`、`actions/setup-java@v4`、`gradle/actions/setup-gradle@v4`、`gitleaks/gitleaks-action@v2`（SHA `ff98106e...`） | 版本未变更；运行日志提示 Node 20 弃用警告（不失败） |
 | 触发器安全 | `pull_request`（非 `pull_request_target`），fork PR 无密钥可读 | 安全 |
 
 建议（后续单独立项，不在本次擅自执行）：将 `allowed_actions` 收紧为 `selected` 并仅保留白名单 Action；将各 Action 固定到完整 commit SHA；评估升级为 Node 24 兼容的 Action 版本。
@@ -115,6 +116,13 @@ Android CI 步骤 1–8 全部 success，其中：
 - 步骤 8 `Upload unit test and lint reports` → success。
 
 运行页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52899752373
+
+**PR 事件下 Secret Scan 的修复记录**：
+
+- PR 创建后首次 `pull_request` 事件运行 `52900343911`（Secret Scan，run #6）在步骤 `Scan repository for secrets` 失败，日志：`GITHUB_TOKEN is now required to scan pull requests`。
+- 原因：原 `secret-scan.yml` 未向 gitleaks-action 传入 `GITHUB_TOKEN`，且权限仅 `contents: read`；该问题只在 `pull_request` 事件暴露（此前仅有 push 运行）。
+- 修正：`secret-scan.yml` 的 `permissions` 增加 `pull-requests: read`（保持只读），gitleaks 步骤传入 `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}`；未改 Action 版本与扫描逻辑。
+- 修正后新提交的 `push` 与 `pull_request` 运行及 PR 必需检查结果见 PR 检查页与交付消息（本报告随修正提交一并更新）。
 
 ### 4.4 Artifact 与 CI 测试/构建结果（run `52899752373`）
 
