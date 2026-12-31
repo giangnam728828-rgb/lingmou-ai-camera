@@ -19,12 +19,23 @@ import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.display.DisplayManager
+import android.media.Image
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import com.lingmou.aicamera.ai.AiAnalysisRunner
+import com.lingmou.aicamera.ai.AiFrameContext
+import com.lingmou.aicamera.ai.AiFrameGate
+import com.lingmou.aicamera.ai.AiModelUnavailableException
+import com.lingmou.aicamera.ai.AiResourceGuard
+import com.lingmou.aicamera.ai.AiSessionFallbackPolicy
+import com.lingmou.aicamera.ai.AiUiReducer
+import com.lingmou.aicamera.ai.AiViewState
+import com.lingmou.aicamera.ai.MlKitAiAssistant
+import com.lingmou.aicamera.ai.SessionOutputPlan
 import com.lingmou.aicamera.media.PhotoSaver
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -49,6 +60,12 @@ class Camera2Engine(
     private val saverExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "lingmou-photo-save").apply { isDaemon = true }
     }
+    private val aiExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "lingmou-ai").apply { isDaemon = true }
+    }
+    private val aiAssistant = MlKitAiAssistant()
+    private val aiRunner = AiAnalysisRunner()
+    private val aiGate = AiFrameGate()
 
     @Volatile
     private var listener: CameraEngine.Listener? = null
@@ -71,6 +88,16 @@ class Camera2Engine(
     private var generation = 0
     private var previewSize: SizeI? = null
     private var jpegSize: SizeI? = null
+    private var analysisSize: SizeI? = null
+
+    private var aiEnabled = true
+    private var aiPlan: SessionOutputPlan = AiSessionFallbackPolicy.initial(true, false)
+    private var aiSessionIncludesAnalysis = false
+    private var aiAnalysisReader: ImageReader? = null
+    private var aiUiState: AiViewState = AiUiReducer.initial(true)
+    private var aiReconfigurePending = false
+    @Volatile
+    private var aiRunnerGeneration = -1L
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -506,6 +533,45 @@ class Camera2Engine(
         tester.run()
     }
 
+    override fun setAiAssistEnabled(enabled: Boolean) = runOnCamera {
+        if (aiEnabled == enabled) return@runOnCamera
+        aiEnabled = enabled
+        aiGate.newGeneration()
+        if (!enabled) {
+            aiPlan = AiSessionFallbackPolicy.onUserDisable(aiPlan)
+            aiUiState = AiUiReducer.onToggle(aiUiState, enabled = false, analysisSupported = true)
+            notifyAiState()
+            if (aiSessionIncludesAnalysis) requestAiReconfigure()
+            return@runOnCamera
+        }
+        if (analysisSize == null) {
+            val caps = capabilities
+            val preview = previewSize
+            if (caps != null && preview != null) {
+                analysisSize = AiAnalysisSizeSelector.selectAnalysisSize(
+                    caps.analysisSizes,
+                    preview.width,
+                    preview.height,
+                )
+            }
+        }
+        val supported = analysisSize != null
+        aiPlan = AiSessionFallbackPolicy.onUserEnable(supported)
+        aiUiState = AiUiReducer.onToggle(aiUiState, enabled = true, analysisSupported = supported)
+        notifyAiState()
+        if (supported) requestAiReconfigure()
+    }
+
+    private fun requestAiReconfigure() {
+        val device = cameraDevice
+        if (device == null || pendingOpen != null || pendingSession != null || physicalRouteRunning) return
+        if (machine.state == CameraState.PREVIEWING && captureSession != null) {
+            configureSession(device, generation)
+        } else if (machine.state == CameraState.CAPTURING) {
+            aiReconfigurePending = true
+        }
+    }
+
     override fun close() {
         listener = null
         val latch = CountDownLatch(1)
@@ -524,6 +590,16 @@ class Camera2Engine(
         }
         cameraThread.close()
         saverExecutor.shutdown()
+        try {
+            aiExecutor.execute {
+                try {
+                    aiAssistant.close()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        aiExecutor.shutdown()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -569,6 +645,14 @@ class Camera2Engine(
         capabilities = caps
         previewSize = pSize
         jpegSize = jSize
+        analysisSize = AiAnalysisSizeSelector.selectAnalysisSize(caps.analysisSizes, pSize.width, pSize.height)
+        aiPlan = AiSessionFallbackPolicy.initial(aiEnabled, analysisSize != null)
+        aiUiState = when {
+            !aiEnabled -> AiUiReducer.onToggle(aiUiState, enabled = false, analysisSupported = true)
+            analysisSize == null -> AiUiReducer.onToggle(aiUiState, enabled = true, analysisSupported = false)
+            else -> AiUiReducer.onToggle(aiUiState, enabled = true, analysisSupported = true)
+        }
+        notifyAiState()
 
         val zoom = caps.zoomCapability
         currentZoomRatio = if (zoom != null) ZoomMath.clampRatio(1f, zoom.minRatio, zoom.maxRatio) else 1f
@@ -706,6 +790,33 @@ class Camera2Engine(
         imageReader = reader
         reader.setOnImageAvailableListener({ r -> onJpegAvailable(r, g) }, handler)
 
+        // Optional AI YUV analysis output. Any failure to create this reader falls back to the
+        // traditional preview + JPEG session instead of failing the whole camera.
+        var includeAnalysis = aiPlan.includeAnalysis && analysisSize != null
+        var analysisReader: ImageReader? = null
+        if (includeAnalysis) {
+            val size = analysisSize
+            if (size == null || !size.isValid) {
+                includeAnalysis = false
+                aiPlan = AiSessionFallbackPolicy.onAnalysisOutputFailed(aiPlan)
+                aiUiState = AiUiReducer.onSessionFallback(aiUiState)
+                notifyAiState()
+            } else {
+                try {
+                    val aiReader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
+                    aiReader.setOnImageAvailableListener({ r -> onAnalysisImageAvailable(r, g) }, handler)
+                    analysisReader = aiReader
+                } catch (_: Throwable) {
+                    includeAnalysis = false
+                    aiPlan = AiSessionFallbackPolicy.onAnalysisOutputFailed(aiPlan)
+                    aiUiState = AiUiReducer.onSessionFallback(aiUiState)
+                    notifyAiState()
+                }
+            }
+        }
+        aiAnalysisReader = analysisReader
+        aiSessionIncludesAnalysis = includeAnalysis
+
         // Preview mirror strategy (minSdk 30):
         // - API 33+: the public MIRROR_MODE API exists; set MIRROR_MODE_AUTO explicitly so the
         //   front preview is mirrored horizontally once by the platform camera transform
@@ -720,7 +831,13 @@ class Camera2Engine(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             previewOutput.setMirrorMode(OutputConfiguration.MIRROR_MODE_AUTO)
         }
-        val outputs = listOf(previewOutput, OutputConfiguration(reader.surface))
+        val outputs = mutableListOf(
+            previewOutput,
+            OutputConfiguration(reader.surface),
+        )
+        if (includeAnalysis && analysisReader != null) {
+            outputs += OutputConfiguration(analysisReader.surface)
+        }
         val guard = ResourceRaceGuard<CameraCaptureSession>()
         val timeout = Runnable {
             val pending = pendingSession
@@ -728,7 +845,15 @@ class Camera2Engine(
                 pendingSession = null
                 val late = pending.guard.abandon()
                 late?.close()
-                handleFailure(CameraFailure(CameraErrorCode.SESSION_TIMEOUT))
+                if (aiSessionIncludesAnalysis) {
+                    aiSessionIncludesAnalysis = false
+                    aiPlan = AiSessionFallbackPolicy.onSessionConfigureFailed(aiPlan)
+                    aiUiState = AiUiReducer.onSessionFallback(aiUiState)
+                    notifyAiState()
+                    configureSession(device, g)
+                } else {
+                    handleFailure(CameraFailure(CameraErrorCode.SESSION_TIMEOUT))
+                }
             }
         }
         val pending = PendingSession(g, guard, timeout)
@@ -768,7 +893,17 @@ class Camera2Engine(
                     pendingSession = null
                     handler.removeCallbacks(current.timeout)
                     current.guard.abandon()?.close()
-                    handleFailure(CameraFailure(CameraErrorCode.SESSION_CONFIGURE_FAILED))
+                    if (aiSessionIncludesAnalysis) {
+                        // P0 fallback: AI YUV output made the session fail. Drop AI output and
+                        // retry preview + JPEG only; traditional camera remains usable.
+                        aiSessionIncludesAnalysis = false
+                        aiPlan = AiSessionFallbackPolicy.onSessionConfigureFailed(aiPlan)
+                        aiUiState = AiUiReducer.onSessionFallback(aiUiState)
+                        notifyAiState()
+                        configureSession(device, g)
+                    } else {
+                        handleFailure(CameraFailure(CameraErrorCode.SESSION_CONFIGURE_FAILED))
+                    }
                 }
             }
         }
@@ -784,7 +919,15 @@ class Camera2Engine(
             pendingSession = null
             handler.removeCallbacks(timeout)
             guard.abandon()?.close()
-            handleFailure(CameraFailure(CameraErrorCode.SESSION_CONFIGURE_FAILED, "${t.javaClass.simpleName}: ${t.message}"))
+            if (aiSessionIncludesAnalysis) {
+                aiSessionIncludesAnalysis = false
+                aiPlan = AiSessionFallbackPolicy.onSessionConfigureFailed(aiPlan)
+                aiUiState = AiUiReducer.onSessionFallback(aiUiState)
+                notifyAiState()
+                configureSession(device, g)
+            } else {
+                handleFailure(CameraFailure(CameraErrorCode.SESSION_CONFIGURE_FAILED, "${t.javaClass.simpleName}: ${t.message}"))
+            }
         }
     }
 
@@ -798,6 +941,9 @@ class Camera2Engine(
             return
         }
         builder.addTarget(surface)
+        if (aiSessionIncludesAnalysis) {
+            aiAnalysisReader?.surface?.let { builder.addTarget(it) }
+        }
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         builder.set(CaptureRequest.CONTROL_AF_MODE, afModeCode(caps.preferredAfMode))
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
@@ -856,6 +1002,93 @@ class Camera2Engine(
         if (accepted) finishFocusSession(fs)
     }
 
+    private fun onAnalysisImageAvailable(reader: ImageReader, g: Int) {
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        var handedOff = false
+        try {
+            if (!aiEnabled || !aiPlan.aiAvailable || !aiSessionIncludesAnalysis) return
+            if (g != generation || aiAnalysisReader !== reader) return
+            val caps = capabilities ?: return
+            val size = analysisSize ?: return
+            if (previewViewportWidth <= 0 || previewViewportHeight <= 0) return
+            val generationNow = aiGate.currentGeneration()
+            val permit = aiGate.tryAcquire(generationNow) ?: return
+            val frameGeneration = permit.generation
+            val context = AiFrameContext(
+                viewWidth = previewViewportWidth,
+                viewHeight = previewViewportHeight,
+                analysisWidth = size.width,
+                analysisHeight = size.height,
+                sensorOrientation = caps.sensorOrientation,
+                displayRotationDegrees = displayRotationDegrees(),
+                frontFacing = caps.lensFacing == LensFacing.FRONT,
+            )
+            val sensorOrientation = caps.sensorOrientation
+            handedOff = true
+            aiExecutor.execute {
+                try {
+                    if (!aiGate.isCurrent(frameGeneration)) return@execute
+                    if (aiRunnerGeneration != frameGeneration) {
+                        aiRunner.reset()
+                        aiRunnerGeneration = frameGeneration
+                    }
+                    val raw = aiAssistant.analyze(image, sensorOrientation)
+                    if (!aiGate.isCurrent(frameGeneration)) return@execute
+                    val analysis = aiRunner.analyze(
+                        labels = raw.labels,
+                        facesSource = raw.facesSource,
+                        lumaSource = raw.lumaSource,
+                        sourceWidth = raw.sourceWidth,
+                        sourceHeight = raw.sourceHeight,
+                        context = context,
+                    )
+                    handler.post {
+                        if (g == generation && aiEnabled && aiPlan.aiAvailable &&
+                            aiGate.isCurrent(frameGeneration)
+                        ) {
+                            aiUiState = AiUiReducer.onAnalysis(aiUiState, analysis)
+                            notifyAiState()
+                        }
+                    }
+                } catch (e: AiModelUnavailableException) {
+                    val message = e.message ?: "model unavailable"
+                    handler.post {
+                        if (g == generation) onAiModelUnavailable(g, message)
+                    }
+                } catch (_: Throwable) {
+                    // Transient per-frame failure: skip this frame; preview and camera stay alive.
+                } finally {
+                    AiResourceGuard.use(image) { }
+                    aiGate.complete(permit)
+                }
+            }
+        } finally {
+            if (!handedOff) {
+                AiResourceGuard.use(image) { }
+            }
+        }
+    }
+
+    private fun onAiModelUnavailable(g: Int, message: String) {
+        if (g != generation) return
+        aiPlan = AiSessionFallbackPolicy.onModelUnavailable(aiPlan)
+        aiGate.newGeneration()
+        aiUiState = AiUiReducer.onSessionFallback(aiUiState)
+        notifyAiState()
+        val device = cameraDevice
+        if (device != null && captureSession != null && pendingSession == null && pendingOpen == null) {
+            if (machine.state == CameraState.PREVIEWING) {
+                configureSession(device, g)
+            } else if (machine.state == CameraState.CAPTURING) {
+                aiReconfigurePending = true
+            }
+        }
+    }
+
     private fun onJpegAvailable(reader: ImageReader, g: Int) {
         val image = try {
             reader.acquireNextImage()
@@ -904,6 +1137,7 @@ class Camera2Engine(
                             machine.onEvent(CameraEvent.CAPTURE_FINISHED)
                             notifyState()
                         }
+                        maybeApplyPendingAiReconfigure()
                     }
                     mainHandler.post { listener?.onCaptureFinished(outcome) }
                 }
@@ -924,8 +1158,20 @@ class Camera2Engine(
             machine.onEvent(CameraEvent.CAPTURE_FINISHED)
             notifyState()
         }
+        maybeApplyPendingAiReconfigure()
         val outcome = CaptureOutcome(success = false, error = failure.userMessage)
         mainHandler.post { listener?.onCaptureFinished(outcome) }
+    }
+
+    private fun maybeApplyPendingAiReconfigure() {
+        if (!aiReconfigurePending) return
+        aiReconfigurePending = false
+        val device = cameraDevice ?: return
+        if (pendingSession == null && pendingOpen == null && machine.state == CameraState.PREVIEWING &&
+            captureSession != null
+        ) {
+            configureSession(device, generation)
+        }
     }
 
     private fun finishFocusSession(fs: FocusSession, timedOut: Boolean = false) {
@@ -1075,6 +1321,14 @@ class Camera2Engine(
         } catch (_: Throwable) {
         }
         imageReader = null
+        aiGate.newGeneration()
+        aiSessionIncludesAnalysis = false
+        try {
+            aiAnalysisReader?.setOnImageAvailableListener(null, null)
+            aiAnalysisReader?.close()
+        } catch (_: Throwable) {
+        }
+        aiAnalysisReader = null
     }
 
     private fun teardownPreviewSurface() {
@@ -1189,6 +1443,11 @@ class Camera2Engine(
 
     private fun notifyPreviewSize(size: SizeI?) {
         mainHandler.post { listener?.onPreviewSizeChanged(size) }
+    }
+
+    private fun notifyAiState() {
+        val state = aiUiState
+        mainHandler.post { listener?.onAiStateChanged(state) }
     }
 
     private fun notifyCameraInfo(cameraId: String?, facing: LensFacing, canSwitch: Boolean) {

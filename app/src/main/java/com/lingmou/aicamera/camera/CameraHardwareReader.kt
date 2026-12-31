@@ -45,6 +45,8 @@ object CameraHardwareReader {
             ?.map { SizeI(it.width, it.height) } ?: emptyList()
         val jpegSizes = streamMap?.getOutputSizes(ImageFormat.JPEG)
             ?.map { SizeI(it.width, it.height) } ?: emptyList()
+        val analysisSizes = streamMap?.getOutputSizes(ImageFormat.YUV_420_888)
+            ?.map { SizeI(it.width, it.height) } ?: emptyList()
 
         val requestKeys: Set<String> = try {
             chars.availableCaptureRequestKeys?.map { it.name }?.toSet() ?: emptySet()
@@ -94,6 +96,7 @@ object CameraHardwareReader {
             activeArray = activeArray,
             previewSizes = previewSizes,
             jpegSizes = jpegSizes,
+            analysisSizes = analysisSizes,
             afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
                 ?.map { CameraMetadataMaps.afModeName(it) }?.sorted() ?: emptyList(),
             aeModes = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)
