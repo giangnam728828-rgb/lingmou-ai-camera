@@ -88,7 +88,7 @@ Android CI（`.github/workflows/android.yml`）在 push 到 `main` / `feat/**` �
 ## 已知未验证项与警告
 
 - `connectedDebugAndroidTest` 未在真机/模拟器执行（无可用设备）。
-- Lint：`0 errors, 3 warnings`，均为 `GradleDependency` 提示 `androidx.compose.ui:ui-test-manifest` 1.7.5 可更新到 1.7.6；按基线保留，不擅自升级依赖。
+- Lint：CI 报告 `0 errors, 28 warnings`（27 条为依赖/AGP 有新版本的 `GradleDependency` / `AndroidGradlePluginVersion` 提示，1 条为 `OldTargetApi` 提示；本地构建因依赖索引缓存差异报告 3 条同类提示）。均为非阻塞提示，按基线保留，不擅自升级依赖。
 - 仓库暂无 `LICENSE`（用户决定暂不添加）。
 
 具体验收边界见 [P1 任务书](docs/tasks/P1-001-android-foundation.md)，P1 收尾记录见 [P1-CLOSE-001 交付报告](docs/reports/P1-CLOSE-001-delivery-report.md)。未经阶段验收，不进入下一阶段。
