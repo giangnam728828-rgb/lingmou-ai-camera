@@ -21,7 +21,6 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.util.Size
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -43,7 +42,11 @@ data class PreviewTarget(
 /**
  * Executes runtime Camera2 probes one camera at a time. Every test opens its own camera device,
  * waits with bounded timeouts, reads actual values from CaptureResult (never from requests) and
- * releases session/device/ImageReader/surfaces in finally blocks.
+ * releases session/device/ImageReader in finally blocks.
+ *
+ * Key availability is always compared using the canonical Camera2 metadata key names returned by
+ * Key.getName() (for example "android.sensor.sensitivity"), never Java constant field names such
+ * as "SENSOR_SENSITIVITY". Unknown availability is treated as unavailable.
  */
 class CameraRuntimeTester(private val context: Context) : AutoCloseable {
     private val manager: CameraManager = context.getSystemService(CameraManager::class.java)
@@ -75,6 +78,59 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val timedOut: Boolean,
     )
 
+    private data class KeySetOutcome(
+        val applied: Boolean,
+        val reason: String,
+    )
+
+    /**
+     * Tracks request key applications. values only receives keys that were truly set on a builder;
+     * status records applied / not_set / set_failed outcomes, and request rejection is recorded as
+     * operation:* entries.
+     */
+    private inner class RequestTracker(private val notes: MutableList<String>) {
+        val values = linkedMapOf<String, Any?>()
+        val status = linkedMapOf<String, String>()
+
+        fun <T> apply(
+            builder: CaptureRequest.Builder,
+            keys: Set<String>?,
+            key: CaptureRequest.Key<T>,
+            value: T,
+            displayValue: Any? = null,
+        ): Boolean {
+            val name = key.name
+            val outcome = trySetKey(builder, keys, key, value)
+            if (outcome.applied) {
+                values[name] = displayValue ?: value
+                status[name] = "applied"
+                return true
+            }
+            if (outcome.reason.startsWith("set_failed")) {
+                status[name] = outcome.reason
+                notes += "requestSetFailed: $name (${outcome.reason})"
+            } else {
+                status[name] = "not_set (${outcome.reason})"
+                notes += "requestNotSet: $name (${outcome.reason})"
+            }
+            return false
+        }
+
+        fun notSet(name: String, reason: String) {
+            status[name] = "not_set ($reason)"
+            notes += "requestNotSet: $name ($reason)"
+        }
+
+        fun markRejected(operation: String, error: Throwable) {
+            markRejectedMessage(operation, "${error.javaClass.simpleName}: ${error.message}")
+        }
+
+        fun markRejectedMessage(operation: String, detail: String) {
+            status["operation:$operation"] = "request_rejected ($detail)"
+            notes += "requestRejected: $operation ($detail)"
+        }
+    }
+
     override fun close() {
         try {
             callbackThread.quitSafely()
@@ -89,7 +145,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val startedAt = utcNow()
         val startNs = System.nanoTime()
         val notes = mutableListOf<String>()
-        val requestValues = linkedMapOf<String, Any?>()
+        val tracker = RequestTracker(notes)
 
         fun finish(
             status: String,
@@ -106,7 +162,8 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             startedAtUtc = startedAt,
             durationMs = elapsedMs(startNs),
             message = message,
-            requestValues = requestValues.ifEmpty { null },
+            requestValues = tracker.values.ifEmpty { null },
+            requestStatus = tracker.status.ifEmpty { null },
             captureResult = captureResult,
             output = output,
             errorType = errorType,
@@ -127,17 +184,25 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         } catch (t: Throwable) {
             return finish("failed", "getCameraCharacteristics failed", errorType = t.javaClass.simpleName, errorMessage = t.message)
         }
-        val previewSize = CapabilityMapper.selectPreviewTestSize(previewSizes(chars).orEmpty())
-        val jpegSize = CapabilityMapper.selectJpegTestSize(jpegSizes(chars).orEmpty())
-        if (previewSize == null || jpegSize == null) {
-            notes += "previewSizes=${formatSizes(previewSizes(chars))}; jpegSizes=${formatSizes(jpegSizes(chars))}"
-            return finish("unsupported", "No supported preview or JPEG output size reported", errorType = "NoOutputSize")
+        val previewReported = previewSizes(chars).orEmpty()
+        val jpegReported = jpegSizes(chars).orEmpty()
+        if (previewReported.isEmpty() || jpegReported.isEmpty()) {
+            notes += "reportedPreviewSizes=${formatSizes(previewReported)}; reportedJpegSizes=${formatSizes(jpegReported)}"
+            return finish("unsupported", "No preview or JPEG output sizes reported by device", errorType = "NoOutputSize")
         }
-        val previewApplied = applyPreviewSize(target, previewSize.width, previewSize.height)
-        if (!previewApplied) {
+        val previewSize = CapabilityMapper.selectPreviewTestSize(previewReported)
+        val jpegSize = CapabilityMapper.selectJpegTestSize(jpegReported)
+        if (previewSize == null || jpegSize == null) {
+            val reasons = mutableListOf<String>()
+            if (previewSize == null) reasons += "all reported preview sizes exceed the 2.5MP cap (${formatSizes(previewReported)})"
+            if (jpegSize == null) reasons += "all reported JPEG sizes exceed the 12MP cap (${formatSizes(jpegReported)})"
+            notes += "reportedPreviewSizes=${formatSizes(previewReported)}; reportedJpegSizes=${formatSizes(jpegReported)}"
+            return finish("not_executed", "Test not executed: ${reasons.joinToString("; ")}", errorType = "SizeCapExceeded")
+        }
+        if (!applyPreviewSize(target, previewSize.width, previewSize.height)) {
             return finish("failed", "Could not apply preview buffer size", errorType = "PreviewSurfaceUnavailable")
         }
-        notes += "previewSize=${previewSize.width}x${previewSize.height}; jpegTestSize=${jpegSize.width}x${jpegSize.height} (selected from device-reported sizes)"
+        notes += "previewSize=${previewSize.width}x${previewSize.height}; jpegTestSize=${jpegSize.width}x${jpegSize.height} (selected from device-reported sizes within safety caps)"
 
         val open = openCamera(cameraId)
         val device = open.device
@@ -177,13 +242,10 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
 
             val previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             previewBuilder.addTarget(target.surface)
-            previewBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            applyAfMode(previewBuilder, keys, previewAf)
-            previewBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            tracker.apply(previewBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO, "AUTO")
+            if (previewAf != null) applyAfMode(tracker, previewBuilder, keys, previewAf)
+            tracker.apply(previewBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
             val previewRequest = previewBuilder.build()
-            requestValues["preview.CONTROL_MODE"] = "AUTO"
-            if (previewAf != null) requestValues["preview.CONTROL_AF_MODE"] = previewAf
-            if (keys == null || keys.contains("FLASH_MODE")) requestValues["preview.FLASH_MODE"] = "OFF"
 
             val previewLatch = CountDownLatch(1)
             val previewCallback = object : CameraCaptureSession.CaptureCallback() {
@@ -191,36 +253,29 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                     previewLatch.countDown()
                 }
             }
-            val repeatingStarted = try {
+            try {
                 session.setRepeatingRequest(previewRequest, previewCallback, callbackHandler)
-                true
             } catch (t: Throwable) {
-                notes += "setRepeatingRequest error: ${t.javaClass.simpleName}: ${t.message}"
-                false
+                tracker.markRejected("setRepeatingRequest(preview)", t)
+                return finish("failed", "Preview repeating request was rejected", errorType = "RequestRejected", errorMessage = "${t.javaClass.simpleName}: ${t.message}")
             }
-            val previewResultReceived = repeatingStarted && previewLatch.await(2500L, TimeUnit.MILLISECONDS)
-            notes += "previewRepeatingStarted=$repeatingStarted; previewCaptureResultReceived=$previewResultReceived"
-            if (!repeatingStarted) {
-                return finish("failed", "Preview repeating request was rejected", errorType = "PreviewRepeatingFailed")
-            }
+            val previewResultReceived = previewLatch.await(2500L, TimeUnit.MILLISECONDS)
+            notes += "previewRepeatingStarted=true; previewCaptureResultReceived=$previewResultReceived"
             if (!previewResultReceived) {
                 return finish("timeout", "Preview produced no CaptureResult within 2500ms", errorType = "PreviewTimeout", timedOut = true)
             }
 
             val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             stillBuilder.addTarget(reader.surface)
-            applyAfMode(stillBuilder, keys, previewAf)
-            stillBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-            requestValues["still.CONTROL_AF_MODE"] = previewAf ?: "not_set"
-            requestValues["still.FLASH_MODE"] = if (keys == null || keys.contains("FLASH_MODE")) "OFF" else "not_set"
-            requestValues["still.outputFormat"] = "JPEG"
-            requestValues["still.outputSize"] = "${jpegSize.width}x${jpegSize.height}"
+            if (previewAf != null) applyAfMode(tracker, stillBuilder, keys, previewAf)
+            tracker.apply(stillBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
             val stillRequest = stillBuilder.build()
 
             val outcome = captureStill(session, stillRequest, reader)
             outcomeImage = outcome.image
             val captureResult = captureResultMap(outcome.result)
             if (outcome.result == null || outcome.image == null) {
+                if (outcome.errorType == "RequestRejected") tracker.markRejectedMessage("capture(still)", outcome.errorMessage ?: "rejected")
                 notes += "captureStatus=result:${outcome.result != null}, image:${outcome.image != null}"
                 return finish(
                     if (outcome.timedOut) "timeout" else "failed",
@@ -253,10 +308,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 session?.stopRepeating()
             } catch (_: Throwable) {
             }
-            try {
-                session?.close()
-            } catch (_: Throwable) {
-            }
+            safeCloseSession(session)
             try {
                 reader?.close()
             } catch (_: Throwable) {
@@ -272,7 +324,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val startedAt = utcNow()
         val startNs = System.nanoTime()
         val notes = mutableListOf<String>()
-        val requestValues = linkedMapOf<String, Any?>()
+        val tracker = RequestTracker(notes)
 
         fun finish(
             status: String,
@@ -288,7 +340,8 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             startedAtUtc = startedAt,
             durationMs = elapsedMs(startNs),
             message = message,
-            requestValues = requestValues.ifEmpty { null },
+            requestValues = tracker.values.ifEmpty { null },
+            requestStatus = tracker.status.ifEmpty { null },
             captureResult = captureResult,
             output = null,
             errorType = errorType,
@@ -307,18 +360,52 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         }
         val afModes = CapabilityMapper.afModes(getCharacteristic(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES))
         if (!CapabilityMapper.isAfTriggerSupported(afModes)) {
-            notes += "afModes=${afModes ?: "not_reported"}"
+            notes += "deviceAfModes=${afModes ?: "not_reported"}"
             return finish("unsupported", "No trigger-capable AF mode reported", errorType = "AfUnsupported")
         }
-        val chosenAf = chooseAfModeForTrigger(afModes) ?: return finish("unsupported", "No AF mode available", errorType = "AfUnsupported")
-        val previewSize = CapabilityMapper.selectPreviewTestSize(previewSizes(chars).orEmpty())
+        val chosenAf = chooseAfModeForTrigger(afModes)
+            ?: return finish("unsupported", "No AF mode available for trigger", errorType = "AfUnsupported")
+
+        val keys = availableKeys(chars)
+        val afModeKeyName = CaptureRequest.CONTROL_AF_MODE.name
+        val afTriggerKeyName = CaptureRequest.CONTROL_AF_TRIGGER.name
+        val missingRequiredKeys = mutableListOf<String>()
+        if (!CapabilityMapper.isRequestKeyAvailable(keys, afModeKeyName)) {
+            tracker.notSet(afModeKeyName, if (keys == null) "available_keys_unavailable" else "not_in_available_keys")
+            missingRequiredKeys += afModeKeyName
+        }
+        if (!CapabilityMapper.isRequestKeyAvailable(keys, afTriggerKeyName)) {
+            tracker.notSet(afTriggerKeyName, if (keys == null) "available_keys_unavailable" else "not_in_available_keys")
+            missingRequiredKeys += afTriggerKeyName
+        }
+        notes += "deviceAfModes=$afModes; selectedAfMode=$chosenAf; continuousOnlyDevice=${CapabilityMapper.isContinuousOnlyAf(afModes)}"
+        if (missingRequiredKeys.isNotEmpty()) {
+            return finish(
+                "unsupported",
+                "AF test not executed: required canonical request keys unavailable: ${missingRequiredKeys.joinToString(", ")}",
+                errorType = "AfRequestKeysUnavailable",
+                errorMessage = "missingOrUnknownKeys=${missingRequiredKeys.joinToString(", ")}",
+            )
+        }
+
+        val previewReported = previewSizes(chars).orEmpty()
+        if (previewReported.isEmpty()) {
+            notes += "reportedPreviewSizes=none"
+            return finish("unsupported", "No preview output sizes reported by device", errorType = "NoOutputSize")
+        }
+        val previewSize = CapabilityMapper.selectPreviewTestSize(previewReported)
         if (previewSize == null) {
-            return finish("unsupported", "No supported preview size reported", errorType = "NoOutputSize")
+            notes += "reportedPreviewSizes=${formatSizes(previewReported)}"
+            return finish(
+                "not_executed",
+                "AF test not executed: all reported preview sizes exceed the 2.5MP cap (${formatSizes(previewReported)})",
+                errorType = "SizeCapExceeded",
+            )
         }
         if (!applyPreviewSize(target, previewSize.width, previewSize.height)) {
             return finish("failed", "Could not apply preview buffer size", errorType = "PreviewSurfaceUnavailable")
         }
-        notes += "previewSize=${previewSize.width}x${previewSize.height}; afModes=${afModes}"
+        notes += "previewSize=${previewSize.width}x${previewSize.height}"
 
         val open = openCamera(cameraId)
         val device = open.device
@@ -344,77 +431,132 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                     timedOut = sessionHandle.timedOut,
                 )
             }
-            val keys = availableKeys(chars)
-            val previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            previewBuilder.addTarget(target.surface)
-            previewBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            applyAfMode(previewBuilder, keys, chosenAf)
-            previewBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-            val previewLatch = CountDownLatch(1)
-            val previewCallback = object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    previewLatch.countDown()
-                }
-            }
-            try {
-                session.setRepeatingRequest(previewBuilder.build(), previewCallback, callbackHandler)
-            } catch (t: Throwable) {
-                return finish("failed", "Preview repeating request was rejected", errorType = t.javaClass.simpleName, errorMessage = t.message)
-            }
-            previewLatch.await(2000L, TimeUnit.MILLISECONDS)
 
-            val triggerBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            triggerBuilder.addTarget(target.surface)
-            triggerBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            applyAfMode(triggerBuilder, keys, chosenAf)
-            triggerBuilder.setIfAvailable(keys, "CONTROL_AF_TRIGGER", CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-            triggerBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-            requestValues["CONTROL_AF_MODE"] = chosenAf
-            requestValues["CONTROL_AF_TRIGGER"] = "START"
-            if (keys == null || keys.contains("FLASH_MODE")) requestValues["FLASH_MODE"] = "OFF"
-
-            val completionLatch = CountDownLatch(1)
+            val observed = Collections.synchronizedList(mutableListOf<String>())
             val terminalState = AtomicReference<String?>()
             val terminalResult = AtomicReference<TotalCaptureResult?>()
-            val observed = Collections.synchronizedList(mutableListOf<String>())
-            val callback = object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    terminalResult.set(result)
-                    val state = result.get(CaptureResult.CONTROL_AF_STATE)
-                    val stateName = state?.let { CapabilityMapper.afState(it) }
-                    if (stateName != null) {
-                        synchronized(observed) {
-                            if (observed.isEmpty() || observed.last() != stateName) observed.add(stateName)
-                        }
-                        if (stateName == "FOCUSED_LOCKED" || stateName == "NOT_FOCUSED_LOCKED") {
-                            terminalState.set(stateName)
-                            completionLatch.countDown()
-                        }
+            val lastResult = AtomicReference<TotalCaptureResult?>()
+            val firstResultLatch = CountDownLatch(1)
+            val completionLatch = CountDownLatch(1)
+            val triggerIssued = AtomicBoolean(false)
+
+            fun recordResult(result: TotalCaptureResult) {
+                lastResult.set(result)
+                firstResultLatch.countDown()
+                val stateName = result.get(CaptureResult.CONTROL_AF_STATE)?.let { CapabilityMapper.afState(it) }
+                if (stateName != null) {
+                    synchronized(observed) {
+                        if (observed.isEmpty() || observed.last() != stateName) observed.add(stateName)
+                    }
+                    // Completion is only accepted from CaptureResult frames received after the single
+                    // START request was issued; pre-trigger preview frames can never declare AF done.
+                    if (triggerIssued.get() && (stateName == "FOCUSED_LOCKED" || stateName == "NOT_FOCUSED_LOCKED")) {
+                        terminalResult.set(result)
+                        terminalState.set(stateName)
+                        completionLatch.countDown()
                     }
                 }
             }
-            try {
-                session.capture(triggerBuilder.build(), callback, callbackHandler)
-            } catch (t: Throwable) {
-                return finish("failed", "AF trigger capture request failed", errorType = t.javaClass.simpleName, errorMessage = t.message)
+
+            val observedCallback = object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    recordResult(result)
+                }
             }
+
+            // Repeating preview request: AF mode only, NO CONTROL_AF_TRIGGER value (normal IDLE semantics).
+            val previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            previewBuilder.addTarget(target.surface)
+            tracker.apply(previewBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO, "AUTO")
+            if (!applyAfMode(tracker, previewBuilder, keys, chosenAf)) {
+                return finish("failed", "CONTROL_AF_MODE could not be applied to preview request", errorType = "AfRequestKeyNotApplied")
+            }
+            tracker.apply(previewBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
+            try {
+                session.setRepeatingRequest(previewBuilder.build(), observedCallback, callbackHandler)
+            } catch (t: Throwable) {
+                tracker.markRejected("setRepeatingRequest(preview)", t)
+                return finish("failed", "Preview repeating request was rejected", errorType = "RequestRejected", errorMessage = "${t.javaClass.simpleName}: ${t.message}")
+            }
+            notes += "previewRepeatingRequestContainsAfTrigger=false"
+            val previewResultBeforeTrigger = firstResultLatch.await(1500L, TimeUnit.MILLISECONDS)
+            notes += "previewCaptureResultBeforeTrigger=$previewResultBeforeTrigger"
+
+            // One-shot trigger: START is sent exactly once as a single capture request, never repeating.
+            val triggerBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            triggerBuilder.addTarget(target.surface)
+            tracker.apply(triggerBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO, "AUTO")
+            if (!applyAfMode(tracker, triggerBuilder, keys, chosenAf)) {
+                return finish("failed", "CONTROL_AF_MODE could not be applied to trigger request", errorType = "AfRequestKeyNotApplied")
+            }
+            val triggerApplied = tracker.apply(
+                triggerBuilder, keys,
+                CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START, "START",
+            )
+            tracker.apply(triggerBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
+            if (!triggerApplied) {
+                return finish(
+                    "failed", "CONTROL_AF_TRIGGER=START could not be applied; AF test not valid",
+                    errorType = "AfTriggerKeyNotApplied",
+                )
+            }
+            val triggerRequest = triggerBuilder.build()
+            triggerIssued.set(true)
+            try {
+                // One-shot capture. The still-running repeating preview request keeps delivering
+                // CaptureResult frames so CONTINUOUS AF and lock transitions are observed over time.
+                session.capture(triggerRequest, observedCallback, callbackHandler)
+            } catch (t: Throwable) {
+                triggerIssued.set(false)
+                tracker.markRejected("capture(afTrigger)", t)
+                return finish("failed", "AF trigger capture request was rejected", errorType = "RequestRejected", errorMessage = "${t.javaClass.simpleName}: ${t.message}")
+            }
+            notes += "afTriggerIssuedAsSingleCapture=true; afTriggerUsedInRepeatingRequest=false; triggerIssuedOnce=true; " +
+                "terminalStateAcceptedOnlyFromPostTriggerCaptureResults=true"
+
             val completed = completionLatch.await(4500L, TimeUnit.MILLISECONDS)
             val terminal = terminalState.get()
             val observedText = synchronized(observed) { observed.joinToString(" -> ") }.ifEmpty { "none" }
             notes += "observedAfStates=$observedText"
-            val captureResult = captureResultMap(terminalResult.get())
+            val captureResult = captureResultMap(terminalResult.get() ?: lastResult.get())
             return when {
-                !completed -> finish(
-                    "timeout", "AF trigger did not reach FOCUSED_LOCKED/NOT_FOCUSED_LOCKED within 4500ms",
-                    captureResult = captureResult, errorType = "AfTimeout", errorMessage = "observedAfStates=$observedText", timedOut = true,
-                )
                 terminal == "FOCUSED_LOCKED" -> finish(
-                    "success", "AF trigger completed with FOCUSED_LOCKED",
+                    "success", "AF trigger completed with FOCUSED_LOCKED (observed from continuous CaptureResult stream)",
                     captureResult = captureResult,
                 )
+                terminal == "NOT_FOCUSED_LOCKED" -> finish(
+                    "failed", "AF trigger completed with NOT_FOCUSED_LOCKED",
+                    captureResult = captureResult, errorType = "AfNotFocused",
+                    errorMessage = "terminalAfState=NOT_FOCUSED_LOCKED; observedAfStates=$observedText",
+                )
+                !completed -> {
+                    val continuousMode = chosenAf == "CONTINUOUS_PICTURE" || chosenAf == "CONTINUOUS_VIDEO"
+                    val scanningStates = setOf("ACTIVE_SCAN", "PASSIVE_SCAN", "PASSIVE_FOCUSED", "PASSIVE_UNFOCUSED")
+                    val observedList = synchronized(observed) { observed.toList() }
+                    val observedScanning = observedList.any { it in scanningStates }
+                    if (continuousMode && observedScanning) {
+                        finish(
+                            "continuous_scanning",
+                            "No FOCUSED_LOCKED/NOT_FOCUSED_LOCKED observed within 4500ms; continuous AF states observed: $observedText (no lock claimed)",
+                            captureResult = captureResult,
+                            errorType = "AfNoLockObserved",
+                            errorMessage = "selectedAfMode=$chosenAf; observedAfStates=$observedText; continuousOnlyDevice=${CapabilityMapper.isContinuousOnlyAf(afModes)}",
+                            timedOut = true,
+                        )
+                    } else {
+                        finish(
+                            "timeout",
+                            "AF trigger produced no terminal lock state within 4500ms; observed states: $observedText",
+                            captureResult = captureResult,
+                            errorType = "AfTimeout",
+                            errorMessage = "selectedAfMode=$chosenAf; observedAfStates=$observedText",
+                            timedOut = true,
+                        )
+                    }
+                }
                 else -> finish(
-                    "failed", "AF trigger completed with ${terminal ?: "unknown"}",
-                    captureResult = captureResult, errorType = "AfNotFocused", errorMessage = "terminalAfState=${terminal ?: "null"}",
+                    "failed", "AF test ended without a terminal state",
+                    captureResult = captureResult, errorType = "AfIncomplete",
                 )
             }
         } catch (t: Throwable) {
@@ -424,10 +566,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 session?.stopRepeating()
             } catch (_: Throwable) {
             }
-            try {
-                session?.close()
-            } catch (_: Throwable) {
-            }
+            safeCloseSession(session)
             closeHandle(open)
         }
     }
@@ -439,7 +578,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val startedAt = utcNow()
         val startNs = System.nanoTime()
         val notes = mutableListOf<String>()
-        val requestValues = linkedMapOf<String, Any?>()
+        val tracker = RequestTracker(notes)
 
         fun finish(
             status: String,
@@ -456,7 +595,8 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             startedAtUtc = startedAt,
             durationMs = elapsedMs(startNs),
             message = message,
-            requestValues = requestValues.ifEmpty { null },
+            requestValues = tracker.values.ifEmpty { null },
+            requestStatus = tracker.status.ifEmpty { null },
             captureResult = captureResult,
             output = output,
             errorType = errorType,
@@ -475,7 +615,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         }
         val caps = CapabilityMapper.capabilities(getCharacteristic(chars, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES))
         val aeModes = CapabilityMapper.aeModes(getCharacteristic(chars, CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES))
-        val requestKeys = try {
+        val requestKeys: List<String>? = try {
             chars.availableCaptureRequestKeys.map { it.name }
         } catch (_: Throwable) {
             null
@@ -488,9 +628,19 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val aeOff = CapabilityMapper.supportsAeOff(aeModes)
         val requestKeyOk = CapabilityMapper.hasManualExposureRequestKeys(requestKeys)
         val settings = CapabilityMapper.selectManualTestSettings(sensitivityRange, exposureRange)
-        notes += "preconditions: MANUAL_SENSOR=$manualSensor; AE_OFF=$aeOff; requestKeysAvailable=$requestKeyOk; " +
-            "sensitivityRange=${sensitivityRange}; exposureRange=$exposureRange"
+        notes += "preconditions: MANUAL_SENSOR=$manualSensor; AE_OFF=$aeOff; canonicalRequestKeysAvailable=$requestKeyOk; " +
+            "sensitivityRange=${sensitivityRange}; exposureRange=${exposureRange}"
         if (!manualSensor || !aeOff || !requestKeyOk || settings == null) {
+            val requiredKeys = listOf(
+                CaptureRequest.SENSOR_SENSITIVITY.name,
+                CaptureRequest.SENSOR_EXPOSURE_TIME.name,
+                CaptureRequest.CONTROL_AE_MODE.name,
+            )
+            for (keyName in requiredKeys) {
+                if (!CapabilityMapper.isRequestKeyAvailable(requestKeys?.toSet(), keyName)) {
+                    tracker.notSet(keyName, if (requestKeys == null) "available_keys_unavailable" else "not_in_available_keys")
+                }
+            }
             return finish(
                 "unsupported",
                 "Manual exposure/ISO preconditions are not met; test not executed",
@@ -498,10 +648,20 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 errorMessage = "MANUAL_SENSOR=$manualSensor, AE_OFF=$aeOff, requestKeys=$requestKeyOk, settings=$settings",
             )
         }
-        val previewSize = CapabilityMapper.selectPreviewTestSize(previewSizes(chars).orEmpty())
-        val jpegSize = CapabilityMapper.selectJpegTestSize(jpegSizes(chars).orEmpty())
+        val previewReported = previewSizes(chars).orEmpty()
+        val jpegReported = jpegSizes(chars).orEmpty()
+        if (previewReported.isEmpty() || jpegReported.isEmpty()) {
+            notes += "reportedPreviewSizes=${formatSizes(previewReported)}; reportedJpegSizes=${formatSizes(jpegReported)}"
+            return finish("unsupported", "No preview or JPEG output sizes reported by device", errorType = "NoOutputSize")
+        }
+        val previewSize = CapabilityMapper.selectPreviewTestSize(previewReported)
+        val jpegSize = CapabilityMapper.selectJpegTestSize(jpegReported)
         if (previewSize == null || jpegSize == null) {
-            return finish("unsupported", "No supported preview or JPEG output size reported", errorType = "NoOutputSize")
+            val reasons = mutableListOf<String>()
+            if (previewSize == null) reasons += "all reported preview sizes exceed the 2.5MP cap (${formatSizes(previewReported)})"
+            if (jpegSize == null) reasons += "all reported JPEG sizes exceed the 12MP cap (${formatSizes(jpegReported)})"
+            notes += "reportedPreviewSizes=${formatSizes(previewReported)}; reportedJpegSizes=${formatSizes(jpegReported)}"
+            return finish("not_executed", "Test not executed: ${reasons.joinToString("; ")}", errorType = "SizeCapExceeded")
         }
         if (!applyPreviewSize(target, previewSize.width, previewSize.height)) {
             return finish("failed", "Could not apply preview buffer size", errorType = "PreviewSurfaceUnavailable")
@@ -539,16 +699,29 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 )
             }
             val keys = availableKeys(chars)
-            val flashOffSupported = keys == null || keys.contains("FLASH_MODE")
             val previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             previewBuilder.addTarget(target.surface)
-            previewBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            previewBuilder.setIfAvailable(keys, "CONTROL_AE_MODE", CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            previewBuilder.setIfAvailable(keys, "SENSOR_SENSITIVITY", CaptureRequest.SENSOR_SENSITIVITY, settings.iso)
-            previewBuilder.setIfAvailable(keys, "SENSOR_EXPOSURE_TIME", CaptureRequest.SENSOR_EXPOSURE_TIME, settings.exposureTimeNs)
-            if (flashOffSupported) {
-                previewBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            tracker.apply(previewBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO, "AUTO")
+            val previewAeOffApplied = tracker.apply(
+                previewBuilder, keys, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF, "OFF",
+            )
+            val previewIsoApplied = tracker.apply(
+                previewBuilder, keys, CaptureRequest.SENSOR_SENSITIVITY, settings.iso, settings.iso,
+            )
+            val previewExposureApplied = tracker.apply(
+                previewBuilder, keys, CaptureRequest.SENSOR_EXPOSURE_TIME, settings.exposureTimeNs, settings.exposureTimeNs,
+            )
+            tracker.apply(previewBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
+            if (!previewAeOffApplied || !previewIsoApplied || !previewExposureApplied) {
+                return finish(
+                    "failed",
+                    "Required manual request keys could not be applied to preview request",
+                    errorType = "ManualRequestNotApplied",
+                    errorMessage = "aeModeApplied=$previewAeOffApplied, sensitivityApplied=$previewIsoApplied, exposureApplied=$previewExposureApplied",
+                )
             }
+            notes += "precondition: AE disabled via ${CaptureRequest.CONTROL_AE_MODE.name}=OFF before capture (applied=true)"
+
             val previewLatch = CountDownLatch(1)
             val previewCallback = object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
@@ -558,32 +731,39 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             try {
                 session.setRepeatingRequest(previewBuilder.build(), previewCallback, callbackHandler)
             } catch (t: Throwable) {
-                return finish("failed", "Manual preview request was rejected", errorType = t.javaClass.simpleName, errorMessage = t.message)
+                tracker.markRejected("setRepeatingRequest(preview)", t)
+                return finish("failed", "Manual preview request was rejected", errorType = "RequestRejected", errorMessage = "${t.javaClass.simpleName}: ${t.message}")
             }
-            previewLatch.await(2500L, TimeUnit.MILLISECONDS)
+            val previewResult = previewLatch.await(2500L, TimeUnit.MILLISECONDS)
+            notes += "previewCaptureResultBeforeManualCapture=$previewResult"
 
             val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             stillBuilder.addTarget(reader.surface)
-            stillBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            stillBuilder.setIfAvailable(keys, "CONTROL_AE_MODE", CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            stillBuilder.setIfAvailable(keys, "SENSOR_SENSITIVITY", CaptureRequest.SENSOR_SENSITIVITY, settings.iso)
-            stillBuilder.setIfAvailable(keys, "SENSOR_EXPOSURE_TIME", CaptureRequest.SENSOR_EXPOSURE_TIME, settings.exposureTimeNs)
-            if (flashOffSupported) {
-                stillBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            tracker.apply(stillBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO, "AUTO")
+            val stillAeOffApplied = tracker.apply(
+                stillBuilder, keys, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF, "OFF",
+            )
+            val stillIsoApplied = tracker.apply(
+                stillBuilder, keys, CaptureRequest.SENSOR_SENSITIVITY, settings.iso, settings.iso,
+            )
+            val stillExposureApplied = tracker.apply(
+                stillBuilder, keys, CaptureRequest.SENSOR_EXPOSURE_TIME, settings.exposureTimeNs, settings.exposureTimeNs,
+            )
+            tracker.apply(stillBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
+            if (!stillAeOffApplied || !stillIsoApplied || !stillExposureApplied) {
+                return finish(
+                    "failed",
+                    "Required manual request keys could not be applied to still capture request",
+                    errorType = "ManualRequestNotApplied",
+                    errorMessage = "aeModeApplied=$stillAeOffApplied, sensitivityApplied=$stillIsoApplied, exposureApplied=$stillExposureApplied",
+                )
             }
-            requestValues["precondition"] = "CONTROL_AE_MODE set to OFF before capture"
-            requestValues["CONTROL_MODE"] = "AUTO"
-            requestValues["CONTROL_AE_MODE"] = "OFF"
-            requestValues["SENSOR_SENSITIVITY"] = settings.iso
-            requestValues["SENSOR_EXPOSURE_TIME"] = settings.exposureTimeNs
-            requestValues["FLASH_MODE"] = if (flashOffSupported) "OFF" else "not_set"
-            requestValues["still.outputFormat"] = "JPEG"
-            requestValues["still.outputSize"] = "${jpegSize.width}x${jpegSize.height}"
 
             val outcome = captureStill(session, stillBuilder.build(), reader)
             outcomeImage = outcome.image
             val captureResult = captureResultMap(outcome.result)
             if (outcome.result == null || outcome.image == null) {
+                if (outcome.errorType == "RequestRejected") tracker.markRejectedMessage("capture(still)", outcome.errorMessage ?: "rejected")
                 return finish(
                     if (outcome.timedOut) "timeout" else "failed",
                     "Manual capture failed: ${outcome.errorType}",
@@ -595,63 +775,79 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             }
             val actualIso = outcome.result.get(CaptureResult.SENSOR_SENSITIVITY)
             val actualExposure = outcome.result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-            val actualAeMode = outcome.result.get(CaptureResult.CONTROL_AE_MODE)?.let { CapabilityMapper.aeMode(it) }
+            val actualAeModeName = outcome.result.get(CaptureResult.CONTROL_AE_MODE)?.let { CapabilityMapper.aeMode(it) }
             val isoMatched = actualIso == settings.iso
             val exposureMatched = actualExposure == settings.exposureTimeNs
-            notes += "actualIso=$actualIso (requested ${settings.iso}, matched=$isoMatched); " +
-                "actualExposureTimeNs=$actualExposure (requested ${settings.exposureTimeNs}, matched=$exposureMatched); " +
-                "actualAeMode=$actualAeMode"
+            notes += "actualIso=$actualIso (requested=${settings.iso}, matched=$isoMatched); " +
+                "actualExposureTimeNs=$actualExposure (requested=${settings.exposureTimeNs}, matched=$exposureMatched); " +
+                "actualAeMode=$actualAeModeName"
 
             val output = saveJpegImage(outcome.image, outputDir, "manual_exposure_${safeName(cameraId)}")
 
-            var aeRestoreAcknowledged = false
-            try {
-                val restoreBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                restoreBuilder.addTarget(target.surface)
-                restoreBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                restoreBuilder.setIfAvailable(keys, "CONTROL_AE_MODE", CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                if (flashOffSupported) {
-                    restoreBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-                }
-                val restoreLatch = CountDownLatch(1)
-                val restoreAck = AtomicBoolean(false)
-                val restoreCallback = object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                        val mode = result.get(CaptureResult.CONTROL_AE_MODE)
-                        if (mode != null && mode == CaptureRequest.CONTROL_AE_MODE_ON) {
-                            restoreAck.set(true)
+            // Restore AE after the manual capture, recording both request application and actual result.
+            val restoreBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            restoreBuilder.addTarget(target.surface)
+            val restoreControlMode = trySetKey(restoreBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            val restoreAe = trySetKey(restoreBuilder, keys, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            trySetKey(restoreBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+            notes += "aeRestoreRequest: ${CaptureRequest.CONTROL_AE_MODE.name}=ON (status=${restoreAe.reason}); " +
+                "${CaptureRequest.CONTROL_MODE.name}=AUTO (status=${restoreControlMode.reason})"
+            tracker.status["restoreRequest:${CaptureRequest.CONTROL_AE_MODE.name}"] =
+                if (restoreAe.applied) "applied" else if (restoreAe.reason.startsWith("set_failed")) restoreAe.reason else "not_set (${restoreAe.reason})"
+            val restoreObservedMode = AtomicReference<String?>()
+            var restoreAcknowledged = false
+            if (restoreAe.applied) {
+                try {
+                    val restoreLatch = CountDownLatch(1)
+                    val restoreCallback = object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                            restoreObservedMode.set(result.get(CaptureResult.CONTROL_AE_MODE)?.let { CapabilityMapper.aeMode(it) })
+                            restoreLatch.countDown()
                         }
-                        restoreLatch.countDown()
                     }
+                    session.setRepeatingRequest(restoreBuilder.build(), restoreCallback, callbackHandler)
+                    val gotResult = restoreLatch.await(1500L, TimeUnit.MILLISECONDS)
+                    restoreAcknowledged = gotResult && restoreObservedMode.get() == "ON"
+                } catch (t: Throwable) {
+                    notes += "aeRestoreRejected: ${t.javaClass.simpleName}: ${t.message}"
                 }
-                session.setRepeatingRequest(restoreBuilder.build(), restoreCallback, callbackHandler)
-                aeRestoreAcknowledged = restoreLatch.await(1500L, TimeUnit.MILLISECONDS) && restoreAck.get()
-            } catch (_: Throwable) {
-                aeRestoreAcknowledged = false
             }
-            notes += "aeRestoreAttempted=true; aeRestoreAcknowledgedWithAeModeOn=$aeRestoreAcknowledged"
+            notes += "aeRestoreResult: actualControlAeMode=${restoreObservedMode.get() ?: "null"}; acknowledged=$restoreAcknowledged"
+            tracker.status["restoreResult:${CaptureResult.CONTROL_AE_MODE.name}"] =
+                "actualControlAeMode=${restoreObservedMode.get() ?: "null"}; acknowledged=$restoreAcknowledged"
 
             if (output == null) {
                 return finish("failed", "Manual exposure capture occurred but JPEG could not be saved", captureResult = captureResult, errorType = "OutputWriteFailed")
             }
-            val verified = actualIso != null && actualExposure != null && isoMatched && exposureMatched
-            return if (verified) {
-                finish(
+            val verified = actualIso != null && actualExposure != null && actualAeModeName == "OFF" && isoMatched && exposureMatched
+            if (verified) {
+                return finish(
                     "success",
-                    "Manual ISO/exposure request applied and verified through CaptureResult",
+                    "Manual ISO/exposure request applied; CaptureResult confirms AE_MODE=OFF with matching ISO and exposure time",
                     captureResult = captureResult,
                     output = output,
-                )
-            } else {
-                finish(
-                    "failed",
-                    "CaptureResult values do not match requested manual ISO/exposure",
-                    captureResult = captureResult,
-                    output = output,
-                    errorType = "ManualExposureMismatch",
-                    errorMessage = "requestedIso=${settings.iso}, actualIso=$actualIso, requestedExposureNs=${settings.exposureTimeNs}, actualExposureNs=$actualExposure",
                 )
             }
+            val failureType = when {
+                actualAeModeName != "OFF" -> "ManualAeModeNotOff"
+                actualIso == null || actualExposure == null -> "ManualResultMissing"
+                !isoMatched || !exposureMatched -> "ManualExposureMismatch"
+                else -> "ManualExposureNotVerified"
+            }
+            val failureMessage = when {
+                actualAeModeName != "OFF" -> "CaptureResult CONTROL_AE_MODE is not OFF"
+                actualIso == null || actualExposure == null -> "CaptureResult missing ISO or exposure time"
+                else -> "CaptureResult values do not match requested manual ISO/exposure"
+            }
+            return finish(
+                "failed",
+                failureMessage,
+                captureResult = captureResult,
+                output = output,
+                errorType = failureType,
+                errorMessage = "requestedIso=${settings.iso}, actualIso=$actualIso, requestedExposureNs=${settings.exposureTimeNs}, " +
+                    "actualExposureNs=$actualExposure, actualAeMode=$actualAeModeName",
+            )
         } catch (t: Throwable) {
             return finish("failed", "Unexpected failure during manual exposure test", errorType = t.javaClass.simpleName, errorMessage = t.message)
         } finally {
@@ -663,10 +859,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 session?.stopRepeating()
             } catch (_: Throwable) {
             }
-            try {
-                session?.close()
-            } catch (_: Throwable) {
-            }
+            safeCloseSession(session)
             try {
                 reader?.close()
             } catch (_: Throwable) {
@@ -682,7 +875,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val startedAt = utcNow()
         val startNs = System.nanoTime()
         val notes = mutableListOf<String>()
-        val requestValues = linkedMapOf<String, Any?>()
+        val tracker = RequestTracker(notes)
 
         fun finish(
             status: String,
@@ -699,7 +892,8 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             startedAtUtc = startedAt,
             durationMs = elapsedMs(startNs),
             message = message,
-            requestValues = requestValues.ifEmpty { null },
+            requestValues = tracker.values.ifEmpty { null },
+            requestStatus = tracker.status.ifEmpty { null },
             captureResult = captureResult,
             output = output,
             errorType = errorType,
@@ -715,19 +909,19 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         }
         val caps = CapabilityMapper.capabilities(getCharacteristic(chars, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES))
         val rawCap = CapabilityMapper.supportsRawCapability(caps)
-        val rawSizeList = rawSizes(chars).orEmpty()
-        notes += "RAW capability=$rawCap; RAW_SENSOR sizes=${formatSizes(rawSizeList)}"
-        if (!rawCap || rawSizeList.isEmpty()) {
+        val rawReported = rawSizes(chars).orEmpty()
+        notes += "RAW capability=$rawCap; RAW_SENSOR sizes=${formatSizes(rawReported)}"
+        if (!rawCap || rawReported.isEmpty()) {
             return finish("unsupported", "RAW capability or RAW_SENSOR output format not reported", errorType = "RawUnsupported")
         }
-        val selected = CapabilityMapper.selectRawTestSize(rawSizeList)
+        val selected = CapabilityMapper.selectRawTestSize(rawReported)
         if (selected == null) {
-            val smallest = CapabilityMapper.smallestSize(rawSizeList)
+            val smallest = CapabilityMapper.smallestSize(rawReported)
             return finish(
                 "not_executed",
                 "Smallest RAW_SENSOR size ${smallest?.width}x${smallest?.height} exceeds the conservative 32MP probe limit; skipped to avoid OOM",
                 errorType = "RawSizeTooLargeForSafeProbe",
-                errorMessage = "rawSizes=${formatSizes(rawSizeList)}",
+                errorMessage = "rawSizes=${formatSizes(rawReported)}",
             )
         }
         notes += "rawTestSize=${selected.width}x${selected.height}"
@@ -766,17 +960,14 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             val keys = availableKeys(chars)
             val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             stillBuilder.addTarget(reader.surface)
-            stillBuilder.setIfAvailable(keys, "CONTROL_MODE", CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            stillBuilder.setIfAvailable(keys, "FLASH_MODE", CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-            requestValues["CONTROL_MODE"] = "AUTO"
-            requestValues["FLASH_MODE"] = if (keys == null || keys.contains("FLASH_MODE")) "OFF" else "not_set"
-            requestValues["outputFormat"] = "RAW_SENSOR"
-            requestValues["outputSize"] = "${selected.width}x${selected.height}"
+            tracker.apply(stillBuilder, keys, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO, "AUTO")
+            tracker.apply(stillBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
 
             val outcome = captureStill(session, stillBuilder.build(), reader)
             outcomeImage = outcome.image
             val captureResult = captureResultMap(outcome.result)
             if (outcome.result == null || outcome.image == null) {
+                if (outcome.errorType == "RequestRejected") tracker.markRejectedMessage("capture(still)", outcome.errorMessage ?: "rejected")
                 return finish(
                     if (outcome.timedOut) "timeout" else "failed",
                     "RAW capture failed: ${outcome.errorType}",
@@ -829,10 +1020,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 outcomeImage?.close()
             } catch (_: Throwable) {
             }
-            try {
-                session?.close()
-            } catch (_: Throwable) {
-            }
+            safeCloseSession(session)
             try {
                 reader?.close()
             } catch (_: Throwable) {
@@ -848,31 +1036,25 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             return OpenHandle(null, null, "PermissionDenied", "CAMERA permission not granted", false)
         }
+        val guard = TimeoutRaceGuard<CameraDevice>()
         val openedLatch = CountDownLatch(1)
-        val deviceRef = AtomicReference<CameraDevice?>()
+        val closedLatch = CountDownLatch(1)
         val errorType = AtomicReference<String?>()
         val errorMessage = AtomicReference<String?>()
-        val closedLatch = CountDownLatch(1)
         val callback = object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
-                deviceRef.set(camera)
-                openedLatch.countDown()
+                val closeNow = guard.deliver(camera) { openedLatch.countDown() }
+                if (closeNow) safeCloseCamera(camera)
             }
 
             override fun onDisconnected(camera: CameraDevice) {
-                try {
-                    camera.close()
-                } catch (_: Throwable) {
-                }
+                safeCloseCamera(camera)
                 errorType.compareAndSet(null, "CameraDisconnected")
                 openedLatch.countDown()
             }
 
             override fun onError(camera: CameraDevice, error: Int) {
-                try {
-                    camera.close()
-                } catch (_: Throwable) {
-                }
+                safeCloseCamera(camera)
                 errorType.compareAndSet(null, "CameraDeviceError")
                 errorMessage.compareAndSet(null, CapabilityMapper.cameraErrorName(error))
                 openedLatch.countDown()
@@ -886,26 +1068,35 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             manager.openCamera(cameraId, callbackExecutor, callback)
             val completed = openedLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
             if (!completed) {
-                try {
-                    deviceRef.get()?.close()
-                } catch (_: Throwable) {
+                // Abandon the wait; a late onOpened() either closes the device itself or returns it here to close.
+                val lateDevice = guard.abandon()
+                if (lateDevice != null) {
+                    safeCloseCamera(lateDevice)
+                    try {
+                        closedLatch.await(600L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
                 }
                 OpenHandle(null, null, "Timeout", "openCamera timed out after ${timeoutMs}ms", true)
-            } else if (deviceRef.get() != null) {
-                OpenHandle(deviceRef.get(), closedLatch, null, null, false)
             } else {
-                OpenHandle(null, null, errorType.get() ?: "OpenFailed", errorMessage.get(), false)
+                val device = guard.claim()
+                if (device != null) {
+                    OpenHandle(device, closedLatch, null, null, false)
+                } else {
+                    // onError/onDisconnected or a concurrent abandon: mark abandoned so any late onOpened closes.
+                    safeCloseCamera(guard.abandon())
+                    OpenHandle(null, null, errorType.get() ?: "OpenFailed", errorMessage.get(), false)
+                }
             }
         } catch (t: Throwable) {
+            safeCloseCamera(guard.abandon())
             OpenHandle(null, null, t.javaClass.simpleName, t.message, false)
         }
     }
 
     private fun closeHandle(handle: OpenHandle) {
-        try {
-            handle.device?.close()
-        } catch (_: Throwable) {
-        }
+        safeCloseCamera(handle.device)
         try {
             handle.closedLatch?.await(800L, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
@@ -914,17 +1105,18 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
     }
 
     private fun createSession(device: CameraDevice, surfaces: List<Surface>, timeoutMs: Long = 4000L): SessionHandle {
+        val guard = TimeoutRaceGuard<CameraCaptureSession>()
         val latch = CountDownLatch(1)
-        val sessionRef = AtomicReference<CameraCaptureSession?>()
         val errorType = AtomicReference<String?>()
         val errorMessage = AtomicReference<String?>()
         val callback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
-                sessionRef.set(session)
-                latch.countDown()
+                val closeNow = guard.deliver(session) { latch.countDown() }
+                if (closeNow) safeCloseSession(session)
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
+                safeCloseSession(session)
                 errorType.compareAndSet(null, "SessionConfigureFailed")
                 errorMessage.compareAndSet(null, "onConfigureFailed")
                 latch.countDown()
@@ -936,13 +1128,20 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             device.createCaptureSession(config)
             val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
             if (!completed) {
+                // Abandon the wait; a late onConfigured() either closes the session itself or returns it here to close.
+                safeCloseSession(guard.abandon())
                 SessionHandle(null, "Timeout", "createCaptureSession timed out after ${timeoutMs}ms", true)
-            } else if (sessionRef.get() != null) {
-                SessionHandle(sessionRef.get(), null, null, false)
             } else {
-                SessionHandle(null, errorType.get() ?: "SessionConfigureFailed", errorMessage.get(), false)
+                val session = guard.claim()
+                if (session != null) {
+                    SessionHandle(session, null, null, false)
+                } else {
+                    safeCloseSession(guard.abandon())
+                    SessionHandle(null, errorType.get() ?: "SessionConfigureFailed", errorMessage.get(), false)
+                }
             }
         } catch (t: Throwable) {
+            safeCloseSession(guard.abandon())
             SessionHandle(null, t.javaClass.simpleName, t.message, false)
         }
     }
@@ -988,7 +1187,12 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         }
 
         return try {
-            session.capture(request, callback, callbackHandler)
+            try {
+                session.capture(request, callback, callbackHandler)
+            } catch (t: Throwable) {
+                closeIfPresent(imageRef.getAndSet(null))
+                return CaptureOutcome(null, null, "RequestRejected", "session.capture rejected: ${t.javaClass.simpleName}: ${t.message}", false)
+            }
             val completed = resultLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
             if (!completed) {
                 closeIfPresent(imageRef.getAndSet(null))
@@ -1094,40 +1298,61 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         else -> null
     }
 
-    private fun applyAfMode(builder: CaptureRequest.Builder, keys: Set<String>?, afMode: String?) {
-        when (afMode) {
-            "CONTINUOUS_PICTURE" -> builder.setIfAvailable(keys, "CONTROL_AF_MODE", CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-            "CONTINUOUS_VIDEO" -> builder.setIfAvailable(keys, "CONTROL_AF_MODE", CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-            "AUTO" -> builder.setIfAvailable(keys, "CONTROL_AF_MODE", CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-            "MACRO" -> builder.setIfAvailable(keys, "CONTROL_AF_MODE", CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO)
-        }
+    private fun applyAfMode(
+        tracker: RequestTracker,
+        builder: CaptureRequest.Builder,
+        keys: Set<String>?,
+        afMode: String?,
+    ): Boolean = when (afMode) {
+        "CONTINUOUS_PICTURE" -> tracker.apply(
+            builder, keys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE, "CONTINUOUS_PICTURE",
+        )
+        "CONTINUOUS_VIDEO" -> tracker.apply(
+            builder, keys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO, "CONTINUOUS_VIDEO",
+        )
+        "AUTO" -> tracker.apply(
+            builder, keys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO, "AUTO",
+        )
+        "MACRO" -> tracker.apply(
+            builder, keys, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_MACRO, "MACRO",
+        )
+        else -> false
     }
 
-    private fun <T> CaptureRequest.Builder.setIfAvailable(
+    /**
+     * Sets a key only when the key object's canonical name is present in the device-reported available
+     * request keys. Unknown availability (null) is never treated as available.
+     */
+    private fun <T> trySetKey(
+        builder: CaptureRequest.Builder,
         keys: Set<String>?,
-        name: String,
         key: CaptureRequest.Key<T>,
         value: T,
-    ) {
-        if (keys == null || keys.contains(name)) {
-            try {
-                set(key, value)
-            } catch (_: Throwable) {
-            }
+    ): KeySetOutcome {
+        val name = key.name
+        if (keys == null) return KeySetOutcome(false, "available_keys_unavailable")
+        if (!keys.contains(name)) return KeySetOutcome(false, "not_in_available_keys")
+        return try {
+            builder.set(key, value)
+            KeySetOutcome(true, "applied")
+        } catch (t: Throwable) {
+            KeySetOutcome(false, "set_failed (${t.javaClass.simpleName}: ${t.message})")
         }
     }
 
+    /** CaptureResult values keyed by canonical Camera2 key names (Key.getName()). */
     private fun captureResultMap(result: CaptureResult?): Map<String, Any?>? {
         if (result == null) return null
         return linkedMapOf(
             "source" to "CaptureResult via CameraCaptureSession.CaptureCallback.onCaptureCompleted",
-            "SENSOR_EXPOSURE_TIME" to result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-            "SENSOR_SENSITIVITY" to result.get(CaptureResult.SENSOR_SENSITIVITY),
-            "CONTROL_MODE" to result.get(CaptureResult.CONTROL_MODE)?.let { CapabilityMapper.controlMode(it) },
-            "CONTROL_AE_MODE" to result.get(CaptureResult.CONTROL_AE_MODE)?.let { CapabilityMapper.aeMode(it) },
-            "CONTROL_AE_STATE" to result.get(CaptureResult.CONTROL_AE_STATE)?.let { CapabilityMapper.aeState(it) },
-            "CONTROL_AF_STATE" to result.get(CaptureResult.CONTROL_AF_STATE)?.let { CapabilityMapper.afState(it) },
-            "LENS_STATE" to result.get(CaptureResult.LENS_STATE)?.let { CapabilityMapper.lensState(it) },
+            CaptureResult.SENSOR_EXPOSURE_TIME.name to result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+            CaptureResult.SENSOR_SENSITIVITY.name to result.get(CaptureResult.SENSOR_SENSITIVITY),
+            CaptureResult.CONTROL_MODE.name to result.get(CaptureResult.CONTROL_MODE)?.let { CapabilityMapper.controlMode(it) },
+            CaptureResult.CONTROL_AE_MODE.name to result.get(CaptureResult.CONTROL_AE_MODE)?.let { CapabilityMapper.aeMode(it) },
+            CaptureResult.CONTROL_AE_STATE.name to result.get(CaptureResult.CONTROL_AE_STATE)?.let { CapabilityMapper.aeState(it) },
+            CaptureResult.CONTROL_AF_MODE.name to result.get(CaptureResult.CONTROL_AF_MODE)?.let { CapabilityMapper.afMode(it) },
+            CaptureResult.CONTROL_AF_STATE.name to result.get(CaptureResult.CONTROL_AF_STATE)?.let { CapabilityMapper.afState(it) },
+            CaptureResult.LENS_STATE.name to result.get(CaptureResult.LENS_STATE)?.let { CapabilityMapper.lensState(it) },
         )
     }
 
@@ -1155,6 +1380,20 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         if (!file.exists()) null else file.readBytes()
     } catch (_: Throwable) {
         null
+    }
+
+    private fun safeCloseCamera(camera: CameraDevice?) {
+        try {
+            camera?.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun safeCloseSession(session: CameraCaptureSession?) {
+        try {
+            session?.close()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun closeIfPresent(image: Image?) {

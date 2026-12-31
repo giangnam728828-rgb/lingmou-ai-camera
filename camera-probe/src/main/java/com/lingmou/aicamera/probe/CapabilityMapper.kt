@@ -7,6 +7,15 @@ package com.lingmou.aicamera.probe
 object CapabilityMapper {
     const val NOT_REPORTED = "not_reported"
 
+    // Canonical Camera2 metadata key names (the values returned by Key.getName()).
+    const val REQUEST_KEY_SENSOR_SENSITIVITY = "android.sensor.sensitivity"
+    const val REQUEST_KEY_SENSOR_EXPOSURE_TIME = "android.sensor.exposureTime"
+    const val REQUEST_KEY_CONTROL_AE_MODE = "android.control.aeMode"
+    const val REQUEST_KEY_CONTROL_AF_MODE = "android.control.afMode"
+    const val REQUEST_KEY_CONTROL_AF_TRIGGER = "android.control.afTrigger"
+    const val REQUEST_KEY_CONTROL_MODE = "android.control.mode"
+    const val REQUEST_KEY_FLASH_MODE = "android.flash.mode"
+
     const val JPEG_TEST_MAX_PIXELS: Long = 12_000_000L
     const val PREVIEW_TEST_MAX_PIXELS: Long = 2_500_000L
     const val RAW_TEST_MAX_PIXELS: Long = 32_000_000L
@@ -229,11 +238,31 @@ object CapabilityMapper {
     fun supportsRawCapability(capabilities: List<String>?): Boolean =
         capabilities?.contains("RAW") == true
 
+    /**
+     * Camera2 Key.getName() returns canonical names such as "android.sensor.sensitivity", never Java
+     * constant names such as "SENSOR_SENSITIVITY". Available keys that are unknown (null) are treated
+     * as unavailable; uppercase lookalikes must never match.
+     */
+    fun isRequestKeyAvailable(availableKeys: Set<String>?, keyName: String): Boolean =
+        availableKeys != null && availableKeys.contains(keyName)
+
     fun hasManualExposureRequestKeys(requestKeys: List<String>?): Boolean {
         if (requestKeys == null) return false
-        return requestKeys.contains("SENSOR_SENSITIVITY") &&
-            requestKeys.contains("SENSOR_EXPOSURE_TIME") &&
-            requestKeys.contains("CONTROL_AE_MODE")
+        return requestKeys.contains(REQUEST_KEY_SENSOR_SENSITIVITY) &&
+            requestKeys.contains(REQUEST_KEY_SENSOR_EXPOSURE_TIME) &&
+            requestKeys.contains(REQUEST_KEY_CONTROL_AE_MODE)
+    }
+
+    fun hasAfTriggerRequestKeys(requestKeys: List<String>?): Boolean {
+        if (requestKeys == null) return false
+        return requestKeys.contains(REQUEST_KEY_CONTROL_AF_MODE) &&
+            requestKeys.contains(REQUEST_KEY_CONTROL_AF_TRIGGER)
+    }
+
+    fun isContinuousOnlyAf(afModes: List<String>?): Boolean {
+        if (afModes.isNullOrEmpty()) return false
+        val active = afModes.filter { it != "OFF" && !it.startsWith("UNKNOWN") }
+        return active.isNotEmpty() && active.all { it == "CONTINUOUS_VIDEO" || it == "CONTINUOUS_PICTURE" }
     }
 
     fun selectManualTestSettings(
@@ -253,14 +282,17 @@ object CapabilityMapper {
 
     private fun area(size: SizePayload): Long = size.width.toLong() * size.height.toLong()
 
+    /**
+     * Selects the largest reported size within the safety cap. When every reported size exceeds the
+     * cap the result is null; callers must treat this as not_executed/unsupported and must NOT fall
+     * back to an oversized size.
+     */
     fun selectJpegTestSize(
         sizes: List<SizePayload>,
         maxPixels: Long = JPEG_TEST_MAX_PIXELS,
     ): SizePayload? {
         val valid = sizes.filter { it.width > 0 && it.height > 0 }
-        if (valid.isEmpty()) return null
-        val within = valid.filter { area(it) <= maxPixels }
-        return within.maxByOrNull { area(it) } ?: valid.minByOrNull { area(it) }
+        return valid.filter { area(it) <= maxPixels }.maxByOrNull { area(it) }
     }
 
     fun selectPreviewTestSize(
@@ -268,9 +300,7 @@ object CapabilityMapper {
         maxPixels: Long = PREVIEW_TEST_MAX_PIXELS,
     ): SizePayload? {
         val valid = sizes.filter { it.width > 0 && it.height > 0 }
-        if (valid.isEmpty()) return null
-        val within = valid.filter { area(it) <= maxPixels }
-        return within.maxByOrNull { area(it) } ?: valid.minByOrNull { area(it) }
+        return valid.filter { area(it) <= maxPixels }.maxByOrNull { area(it) }
     }
 
     fun selectRawTestSize(
@@ -294,21 +324,23 @@ object CapabilityMapper {
         val exposureOk = entry.exposureTimeRangeNs?.lower != null && entry.exposureTimeRangeNs.upper != null
         val isoOk = entry.sensitivityRangeIso?.lower != null && entry.sensitivityRangeIso.upper != null
         val manualCandidate = manualSensor && aeOff && requestKeys && exposureOk && isoOk
-        val afCandidate = isAfTriggerSupported(entry.afModes)
+        val afModeSupported = isAfTriggerSupported(entry.afModes)
+        val afRequestKeysAvailable = hasAfTriggerRequestKeys(entry.availableRequestKeys)
+        val afCandidate = afModeSupported && afRequestKeysAvailable
         val rawCap = supportsRawCapability(entry.capabilities)
         val rawFormat = entry.rawSensorFormatAvailable == true
         val logical = isLogicalMultiCamera(entry.capabilities)
 
         val notes = mutableListOf<String>()
         notes += if (manualCandidate) {
-            "公开 API 判断为手动曝光/ISO 候选；实际生效结果以 runtimeTests 中 manual_exposure 的 CaptureResult 为准。"
+            "公开 API 判断为手动曝光/ISO 候选（Request Keys 含 android.sensor.sensitivity、android.sensor.exposureTime、android.control.aeMode）；实际生效结果以 runtimeTests 中 manual_exposure 的 CaptureResult 为准。"
         } else {
-            "不满足手动曝光/ISO 测试前提（需要 MANUAL_SENSOR、AE OFF、请求键与合法范围）；不会执行手动测试。"
+            "不满足手动曝光/ISO 测试前提（需要 MANUAL_SENSOR、AE OFF、规范 Request Keys 与合法范围）；不会执行手动测试。"
         }
-        notes += if (afCandidate) {
-            "公布支持可触发的 AF 模式；实际结果以 runtimeTests 中 af_trigger 为准。"
-        } else {
-            "未公布可触发的 AF 模式（仅 OFF 或缺失）。"
+        notes += when {
+            afCandidate -> "公布支持可触发的 AF 模式且 Request Keys 含 android.control.afMode、android.control.afTrigger；实际结果以 runtimeTests 中 af_trigger 为准。"
+            afModeSupported -> "公布可触发 AF 模式，但可用 Request Keys 不明确或缺少 android.control.afMode/android.control.afTrigger，不执行 AF 触发测试。"
+            else -> "未公布可触发的 AF 模式（仅 OFF 或缺失）。"
         }
         notes += if (rawCap && rawFormat) {
             "声明 RAW 能力且公布 RAW_SENSOR 输出格式；是否可实际产出 DNG 以 runtimeTests 中 raw_dng 为准。"

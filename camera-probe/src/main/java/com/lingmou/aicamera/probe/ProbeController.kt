@@ -218,7 +218,7 @@ class ProbeController(private val context: Context) : AutoCloseable {
                 val results = block()
                 for (r in results) {
                     runtimeTests += r
-                    if (r.status == "failed" || r.status == "timeout") {
+                    if (r.status != "success" && r.status != "unsupported" && r.status != "not_executed") {
                         errors += ProbeError("runtime:${r.test}", r.cameraId, r.errorType ?: "RuntimeFailure", r.message)
                     }
                     log("${r.test} @ Camera ${r.cameraId}: ${r.status}${r.message?.let { " - $it" } ?: ""}")

@@ -172,7 +172,8 @@ object ProbeMarkdown {
                 sb.appendLine("- status: ${r.status}")
                 sb.appendLine("- startedAtUtc: ${text(r.startedAtUtc)}; durationMs: ${text(r.durationMs)}; timedOut: ${r.timedOut}")
                 sb.appendLine("- message: ${text(r.message)}")
-                sb.appendLine("- requestValues: ${mapText(r.requestValues)}")
+                sb.appendLine("- requestValues (仅成功设置的参数): ${mapText(r.requestValues)}")
+                sb.appendLine("- requestStatus: ${mapText(r.requestStatus)}")
                 sb.appendLine("- captureResult (实际返回): ${mapText(r.captureResult)}")
                 val out = r.output
                 if (out == null) {

@@ -95,6 +95,93 @@ class CapabilityMapperTest {
     }
 
     @Test
+    fun canonicalCamera2KeyNamesAreRecognizedAndUppercaseLookalikesDoNotMatch() {
+        val canonical = setOf(
+            "android.sensor.sensitivity",
+            "android.sensor.exposureTime",
+            "android.control.aeMode",
+            "android.control.afMode",
+            "android.control.afTrigger",
+            "android.control.mode",
+            "android.flash.mode",
+        )
+        val uppercaseLookalikes = setOf(
+            "SENSOR_SENSITIVITY",
+            "SENSOR_EXPOSURE_TIME",
+            "CONTROL_AE_MODE",
+            "CONTROL_AF_MODE",
+            "CONTROL_AF_TRIGGER",
+            "CONTROL_MODE",
+            "FLASH_MODE",
+        )
+        for (name in canonical) {
+            assertTrue("canonical $name should match", CapabilityMapper.isRequestKeyAvailable(canonical, name))
+            assertFalse("uppercase lookalike for $name must not match", CapabilityMapper.isRequestKeyAvailable(uppercaseLookalikes, name))
+        }
+        for (name in uppercaseLookalikes) {
+            assertFalse("canonical set must not contain Java constant name $name", CapabilityMapper.isRequestKeyAvailable(canonical, name))
+            assertTrue(CapabilityMapper.isRequestKeyAvailable(uppercaseLookalikes, name))
+        }
+        // Unknown availability (null) is never treated as available.
+        assertFalse(CapabilityMapper.isRequestKeyAvailable(null, "android.sensor.sensitivity"))
+        assertFalse(CapabilityMapper.isRequestKeyAvailable(null, "android.control.afTrigger"))
+    }
+
+    @Test
+    fun manualExposureKeysRequireCanonicalNames() {
+        assertTrue(
+            CapabilityMapper.hasManualExposureRequestKeys(
+                listOf("android.sensor.sensitivity", "android.sensor.exposureTime", "android.control.aeMode")
+            )
+        )
+        assertFalse(
+            CapabilityMapper.hasManualExposureRequestKeys(
+                listOf("SENSOR_SENSITIVITY", "SENSOR_EXPOSURE_TIME", "CONTROL_AE_MODE")
+            )
+        )
+        assertFalse(
+            CapabilityMapper.hasManualExposureRequestKeys(
+                listOf("android.sensor.sensitivity", "SENSOR_EXPOSURE_TIME", "android.control.aeMode")
+            )
+        )
+        assertFalse(
+            CapabilityMapper.hasManualExposureRequestKeys(
+                listOf("android.sensor.sensitivity", "android.sensor.exposureTime")
+            )
+        )
+        assertFalse(CapabilityMapper.hasManualExposureRequestKeys(null))
+    }
+
+    @Test
+    fun afTriggerKeysRequireCanonicalNames() {
+        assertTrue(
+            CapabilityMapper.hasAfTriggerRequestKeys(
+                listOf("android.control.afMode", "android.control.afTrigger")
+            )
+        )
+        assertTrue(CapabilityMapper.hasAfTriggerRequestKeys(TEST_CANONICAL_REQUEST_KEYS))
+        assertFalse(
+            CapabilityMapper.hasAfTriggerRequestKeys(
+                listOf("CONTROL_AF_MODE", "CONTROL_AF_TRIGGER")
+            )
+        )
+        assertFalse(CapabilityMapper.hasAfTriggerRequestKeys(listOf("android.control.afMode")))
+        assertFalse(CapabilityMapper.hasAfTriggerRequestKeys(listOf("android.control.afTrigger")))
+        assertFalse(CapabilityMapper.hasAfTriggerRequestKeys(null))
+    }
+
+    @Test
+    fun continuousOnlyAfDetection() {
+        assertTrue(CapabilityMapper.isContinuousOnlyAf(listOf("OFF", "CONTINUOUS_PICTURE")))
+        assertTrue(CapabilityMapper.isContinuousOnlyAf(listOf("CONTINUOUS_VIDEO")))
+        assertTrue(CapabilityMapper.isContinuousOnlyAf(listOf("CONTINUOUS_PICTURE", "CONTINUOUS_VIDEO")))
+        assertFalse(CapabilityMapper.isContinuousOnlyAf(listOf("OFF", "AUTO", "CONTINUOUS_PICTURE")))
+        assertFalse(CapabilityMapper.isContinuousOnlyAf(listOf("OFF")))
+        assertFalse(CapabilityMapper.isContinuousOnlyAf(null))
+        assertFalse(CapabilityMapper.isContinuousOnlyAf(emptyList()))
+    }
+
+    @Test
     fun manualTestSettingsUseConservativeTargetsAndClampToValidRange() {
         val settings = CapabilityMapper.selectManualTestSettings(
             IntRangePayload(50, 6400),
@@ -130,43 +217,51 @@ class CapabilityMapperTest {
     }
 
     @Test
-    fun requestKeyCheckRequiresAllManualKeys() {
-        assertFalse(CapabilityMapper.hasManualExposureRequestKeys(null))
-        assertFalse(CapabilityMapper.hasManualExposureRequestKeys(listOf("SENSOR_SENSITIVITY", "SENSOR_EXPOSURE_TIME")))
-        assertTrue(
-            CapabilityMapper.hasManualExposureRequestKeys(
-                listOf("CONTROL_AE_MODE", "SENSOR_EXPOSURE_TIME", "SENSOR_SENSITIVITY")
-            )
-        )
-    }
-
-    @Test
-    fun sizeSelectionRespectsPixelCapsAndHandlesEmptyInput() {
+    fun sizeSelectionEnforcesCapsWithoutOversizedFallback() {
         val jpegSizes = listOf(
             SizePayload(8000, 6000), // 48MP, above cap
-            SizePayload(4000, 3000), // 12MP, at cap
+            SizePayload(4000, 3000), // 12MP, exactly at cap
             SizePayload(4000, 2000), // 8MP
         )
         assertEquals(SizePayload(4000, 3000), CapabilityMapper.selectJpegTestSize(jpegSizes))
-        // When every reported size exceeds the cap, fall back to the smallest reported size.
+        // Boundary: 12MP exact is allowed, one pixel above the cap is not.
+        assertEquals(
+            SizePayload(4000, 3000),
+            CapabilityMapper.selectJpegTestSize(listOf(SizePayload(4000, 3000)), maxPixels = 12_000_000L),
+        )
+        assertNull(CapabilityMapper.selectJpegTestSize(listOf(SizePayload(4001, 3000))))
+        // Every reported size exceeds the requested cap -> return null, never fall back to an oversized size.
+        assertNull(CapabilityMapper.selectJpegTestSize(jpegSizes, maxPixels = 1_000_000L))
+        assertNull(CapabilityMapper.selectJpegTestSize(listOf(SizePayload(8000, 6000))))
+        assertNull(CapabilityMapper.selectJpegTestSize(emptyList()))
         assertEquals(
             SizePayload(4000, 2000),
-            CapabilityMapper.selectJpegTestSize(jpegSizes, maxPixels = 1_000_000L),
+            CapabilityMapper.selectJpegTestSize(jpegSizes, maxPixels = 8_000_000L),
         )
-        assertNull(CapabilityMapper.selectJpegTestSize(emptyList()))
 
         val previewSizes = listOf(
-            SizePayload(1920, 1080), // 2.07MP <= 2.5MP
+            SizePayload(1920, 1080), // 2.07MP
             SizePayload(3840, 2160), // 8.3MP, above cap
             SizePayload(1280, 720),
         )
         assertEquals(SizePayload(1920, 1080), CapabilityMapper.selectPreviewTestSize(previewSizes))
+        // Boundary: 2.5MP exact allowed, +1 pixel rejected; all oversized -> null.
+        assertEquals(SizePayload(2000, 1250), CapabilityMapper.selectPreviewTestSize(listOf(SizePayload(2000, 1250))))
+        assertNull(CapabilityMapper.selectPreviewTestSize(listOf(SizePayload(2000, 1251))))
+        assertNull(CapabilityMapper.selectPreviewTestSize(listOf(SizePayload(3840, 2160))))
+        assertNull(CapabilityMapper.selectPreviewTestSize(listOf(SizePayload(8000, 6000))))
+        assertNull(CapabilityMapper.selectPreviewTestSize(emptyList()))
+    }
 
-        val rawTooLarge = listOf(SizePayload(16000, 12000)) // 192MP above safe limit
-        assertNull(CapabilityMapper.selectRawTestSize(rawTooLarge))
-        assertNotNull(CapabilityMapper.smallestSize(rawTooLarge))
+    @Test
+    fun rawSizeSelectionKeeps32MpCap() {
         assertEquals(SizePayload(4000, 3000), CapabilityMapper.selectRawTestSize(listOf(SizePayload(4000, 3000))))
+        // 32MP exact boundary allowed; one pixel above rejected; oversized-only returns null.
+        assertEquals(SizePayload(8000, 4000), CapabilityMapper.selectRawTestSize(listOf(SizePayload(8000, 4000))))
+        assertNull(CapabilityMapper.selectRawTestSize(listOf(SizePayload(8000, 4001))))
+        assertNull(CapabilityMapper.selectRawTestSize(listOf(SizePayload(16000, 12000))))
         assertNull(CapabilityMapper.selectRawTestSize(emptyList()))
+        assertNotNull(CapabilityMapper.smallestSize(listOf(SizePayload(16000, 12000))))
     }
 
     @Test
@@ -186,25 +281,54 @@ class CapabilityMapperTest {
             testCameraEntry(capabilities = listOf("BACKWARD_COMPATIBLE", "RAW"))
         )
         assertFalse(noManualSensor.manualExposureCandidate)
+        // Canonical AF keys remain present, so the AF candidate flag is independent of MANUAL_SENSOR.
+        assertTrue(noManualSensor.afTriggerCandidate)
 
         val noAeOff = CapabilityMapper.assess(testCameraEntry(aeModes = listOf("ON")))
         assertFalse(noAeOff.aeOffModeAvailable)
         assertFalse(noAeOff.manualExposureCandidate)
 
         val missingKeys = CapabilityMapper.assess(
-            testCameraEntry(availableRequestKeys = listOf("SENSOR_SENSITIVITY"))
+            testCameraEntry(availableRequestKeys = listOf("android.sensor.sensitivity"))
         )
         assertFalse(missingKeys.manualExposureCandidate)
+        assertFalse(missingKeys.afTriggerCandidate)
+
+        val uppercaseKeys = CapabilityMapper.assess(
+            testCameraEntry(
+                availableRequestKeys = listOf(
+                    "SENSOR_SENSITIVITY", "SENSOR_EXPOSURE_TIME", "CONTROL_AE_MODE",
+                    "CONTROL_AF_MODE", "CONTROL_AF_TRIGGER", "CONTROL_MODE", "FLASH_MODE",
+                )
+            )
+        )
+        assertFalse(uppercaseKeys.manualExposureRequestKeysAvailable)
+        assertFalse(uppercaseKeys.manualExposureCandidate)
+        assertFalse(uppercaseKeys.afTriggerCandidate)
+
+        val manualKeysOnly = CapabilityMapper.assess(
+            testCameraEntry(
+                availableRequestKeys = listOf(
+                    "android.sensor.sensitivity", "android.sensor.exposureTime", "android.control.aeMode",
+                )
+            )
+        )
+        assertTrue(manualKeysOnly.manualExposureCandidate)
+        assertFalse(manualKeysOnly.afTriggerCandidate)
 
         val unknownKeys = CapabilityMapper.assess(testCameraEntry(availableRequestKeys = null))
         assertFalse(unknownKeys.manualExposureRequestKeysAvailable)
         assertFalse(unknownKeys.manualExposureCandidate)
+        assertFalse(unknownKeys.afTriggerCandidate)
 
         val noRange = CapabilityMapper.assess(testCameraEntry(exposureRange = null))
         assertFalse(noRange.manualExposureCandidate)
 
         val noIsoRange = CapabilityMapper.assess(testCameraEntry(sensitivityRange = null))
         assertFalse(noIsoRange.manualExposureCandidate)
+
+        val noAfMode = CapabilityMapper.assess(testCameraEntry().copy(afModes = listOf("OFF")))
+        assertFalse(noAfMode.afTriggerCandidate)
 
         val noRaw = CapabilityMapper.assess(
             testCameraEntry(capabilities = listOf("BACKWARD_COMPATIBLE"), rawSensorFormatAvailable = false)

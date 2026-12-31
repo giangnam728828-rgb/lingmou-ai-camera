@@ -18,6 +18,19 @@ fun testHdrPayload(): HdrPayload = HdrPayload(
     notes = listOf("public API only"),
 )
 
+/**
+ * Canonical Camera2 request key names (Key.getName() format), NOT Java constant names.
+ */
+val TEST_CANONICAL_REQUEST_KEYS: List<String> = listOf(
+    "android.sensor.sensitivity",
+    "android.sensor.exposureTime",
+    "android.control.aeMode",
+    "android.control.afMode",
+    "android.control.afTrigger",
+    "android.control.mode",
+    "android.flash.mode",
+)
+
 fun testCameraEntry(
     cameraId: String = "0",
     capabilities: List<String>? = listOf(
@@ -27,12 +40,7 @@ fun testCameraEntry(
         "LOGICAL_MULTI_CAMERA",
     ),
     aeModes: List<String>? = listOf("OFF", "ON", "ON_AUTO_FLASH"),
-    availableRequestKeys: List<String>? = listOf(
-        "CONTROL_AE_MODE",
-        "SENSOR_EXPOSURE_TIME",
-        "SENSOR_SENSITIVITY",
-        "CONTROL_MODE",
-    ),
+    availableRequestKeys: List<String>? = TEST_CANONICAL_REQUEST_KEYS,
     exposureRange: LongRangePayload? = LongRangePayload(1_000L, 1_000_000_000L),
     sensitivityRange: IntRangePayload? = IntRangePayload(50, 6400),
     rawSensorFormatAvailable: Boolean? = true,
@@ -60,7 +68,12 @@ fun testCameraEntry(
     exposureCompensation = CompensationPayload(IntRangePayload(-12, 12), 0.16666666666),
     sceneModes = listOf("DISABLED", "HDR", "NIGHT"),
     availableRequestKeys = availableRequestKeys,
-    availableResultKeys = listOf("SENSOR_EXPOSURE_TIME", "SENSOR_SENSITIVITY", "CONTROL_AE_STATE"),
+    availableResultKeys = listOf(
+        "android.sensor.exposureTime",
+        "android.sensor.sensitivity",
+        "android.control.aeState",
+        "android.control.afState",
+    ),
     outputFormats = listOf(
         OutputFormatPayload("JPEG", listOf(SizePayload(4000, 3000), SizePayload(1920, 1080)), 0L),
         OutputFormatPayload("RAW_SENSOR", listOf(SizePayload(4000, 3000)), 33_000_000L),
@@ -81,13 +94,22 @@ fun testRuntimeResult(
     durationMs = 1234L,
     message = "ok",
     requestValues = linkedMapOf(
-        "SENSOR_SENSITIVITY" to 200,
-        "SENSOR_EXPOSURE_TIME" to 10_000_000L,
+        "android.sensor.sensitivity" to 200,
+        "android.sensor.exposureTime" to 10_000_000L,
+        "android.control.aeMode" to "OFF",
+    ),
+    requestStatus = linkedMapOf(
+        "android.sensor.sensitivity" to "applied",
+        "android.sensor.exposureTime" to "applied",
+        "android.control.aeMode" to "applied",
     ),
     captureResult = linkedMapOf(
         "source" to "CaptureResult via CameraCaptureSession.CaptureCallback.onCaptureCompleted",
-        "SENSOR_SENSITIVITY" to 200,
-        "SENSOR_EXPOSURE_TIME" to 10_000_000L,
+        "android.sensor.sensitivity" to 200,
+        "android.sensor.exposureTime" to 10_000_000L,
+        "android.control.aeMode" to "OFF",
+        "android.control.aeState" to "INACTIVE",
+        "android.control.afState" to "INACTIVE",
     ),
     output = RuntimeOutput(
         format = "JPEG",

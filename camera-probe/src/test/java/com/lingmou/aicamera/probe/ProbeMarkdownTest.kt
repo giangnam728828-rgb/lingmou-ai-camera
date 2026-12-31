@@ -27,11 +27,12 @@ class ProbeMarkdownTest {
     }
 
     @Test
-    fun markdownRendersRuntimeResultRequestAndCaptureResult() {
+    fun markdownRendersRuntimeResultRequestStatusAndCaptureResult() {
         val md = testReport().toMarkdown()
         assertTrue(md.contains("manual_exposure"))
         assertTrue(md.contains("**success**"))
-        assertTrue(md.contains("requestValues: SENSOR_SENSITIVITY=200"))
+        assertTrue(md.contains("requestValues (仅成功设置的参数): android.sensor.sensitivity=200"))
+        assertTrue(md.contains("requestStatus: android.sensor.sensitivity=applied"))
         assertTrue(md.contains("captureResult (实际返回):"))
         assertTrue(md.contains("CaptureResult via CameraCaptureSession.CaptureCallback.onCaptureCompleted"))
         assertTrue(md.contains("byteCount=12345"))
