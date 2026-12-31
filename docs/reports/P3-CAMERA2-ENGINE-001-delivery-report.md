@@ -6,8 +6,10 @@
 - 初始代码提交 SHA：`49c355548f217d2ca62ead8525e377d6775308e2`
 - P3-AUDIT-FIX-001 修复提交 SHA：`68cf12185f951060689474e8d523bd8f9cdd8a00`
 - P3-DEVICE-FIX-001 修复提交 SHA：`c9c4b96ee0a898ea845e2d9344488d9a61a7ee64`
-- P3-DEVICE-FIX-002 修复提交 SHA（当前有效代码）：`e8cc43fc34e84fdd8ab7b90f7bc58939e5d1f881`（`fix(p3): model platform front mirror once and align touch inverse mapping`）
-- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效 APK/CI 见第 9 节
+- P3-DEVICE-FIX-002 修复提交 SHA：`e8cc43fc34e84fdd8ab7b90f7bc58939e5d1f881`
+- P3-DEVICE-FIX-003 修复提交 SHA（当前有效代码）：`f743ad5e8b13a54655be2b3f384e99359f347f5c`（`fix(p3): rotate front preview counter-clockwise and keep single platform mirror`）
+- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效 APK/CI 见第 10 节
+- 说明：第 9 节中“前摄与后摄同为顺时针 sensor 旋转”的表述已按官方 Camera2 预览文档在 P3-DEVICE-FIX-003（第 10 节）中更正；前摄为逆时针旋转 `SENSOR_ORIENTATION`，其余镜像/触摸模型沿用。
 - PR：#3 https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/3（open，未合并，等待主管 AI 独立审计）
 - 基线核对：`git fetch origin` 后 `origin/main = dacaeb1b11b67cd845f216f793a02aa9b20a23be`，与任务书一致；P2 / PR #2 未改动、未合并、未 cherry-pick
 
@@ -620,7 +622,141 @@ CI 产物（PR run `52928292015`）：
 
 ---
 
-## 10. 结论
+## 10. P3-DEVICE-FIX-003 前摄旋转方向与镜像坐标最终纠正（当前有效版本）
+
+### 10.1 官方依据
+
+1. **Android Camera preview 文档**：`Because camera image sensors output their data (an image buffer) in the sensor's natural orientation (landscape), the image buffer must be rotated the number of degrees specified by SENSOR_ORIENTATION for the camera preview to appear upright in the device's natural orientation. For front-facing cameras, the rotation is counterclockwise; for back-facing cameras, clockwise.`
+2. **SENSOR_ORIENTATION**：`Clockwise angle through which the output image needs to be rotated to be upright...`，取值 0/90/180/270；前摄按预览文档规定取逆时针方向，即等价于顺时针 `360 − sensor`。
+3. **TextureView**：`TextureView rotates the sensor image buffer based on sensor orientation but does not handle device rotation or preview scaling.` 平台已完成传感器方向对齐，应用不得再次执行传感器旋转。
+4. **前摄镜像**：`OutputConfiguration` 默认 `MIRROR_MODE_AUTO`；官方文档说明 `camera API will mirror the output images horizontally for front facing camera`、`works automatically for SurfaceView and TextureView`、`for manual use of SurfaceTexture, it is reflected in ... SurfaceTexture.getTransformMatrix()`，且 `ImageReader ... mirror mode has no effect`。平台在自然方向完成一次水平镜像，应用不重复镜像；JPEG ImageReader 不受预览镜像影响。
+5. **API 版本策略（F-04）**：`MIRROR_MODE_*` 与 `setMirrorMode` 为 API 33 新增公开接口。minSdk 30 下：
+   - API 33+：显式调用 `previewOutput.setMirrorMode(OutputConfiguration.MIRROR_MODE_AUTO)`；
+   - API 30–32：`OutputConfiguration` 无公开镜像接口；代码不调用、不使用隐藏 API/反射，保持平台默认前摄预览行为（`MIRROR_MODE_AUTO` 是该默认行为在 API 33 才开放覆盖的语义），应用不添加第二次镜像；
+   - 两个分支共用同一预览/触摸模型；API 30–32 路径与所有真机表现仍标记为 **NOT_TESTED**，需真机确认。
+
+### 10.2 前后摄矩阵推导
+
+buffer 尺寸 `W×H`，sensor `s`，display `d`，source 尺寸 `S_w×S_h`（`s=90/270` 时 `S_w=H, S_h=W`，否则 `S_w=W, S_h=H`）。
+
+**平台 buffer→source**
+
+- 后摄：顺时针旋转 `s`：
+  - `s=0`: `(x, y)`
+  - `s=90`: `(H − y, x)`
+  - `s=180`: `(W − x, H − y)`
+  - `s=270`: `(y, W − x)`
+- 前摄：先逆时针旋转 `s`（= 顺时针 `t = (360 − s) mod 360`），再在自然方向水平镜像 `x → S_w − x`：
+  - `s=0`: 旋转 0 → `(W − x, y)`（仅镜像）
+  - `s=90`: 逆时针 90 = 顺时针 270 `(y, W − x)` → 镜像 `(S_w − y, W − x)` = `(H − y, 1920 − x)`
+  - `s=180`: 逆时针 180 = 顺时针 180 `(W − x, H − y)` → 镜像 `(x, H − y)`
+  - `s=270`: 逆时针 270 = 顺时针 90 `(H − y, x)` → 镜像 `(S_w − (H − y), x)` = `(y, x)`（因 `S_w = H = 1080`）
+- 关键：前摄 `s=270` 必须按“逆时针 270° = 顺时针 90°”后再镜像，得到 `(y, x)`；不得与后摄共用顺时针公式。支持 0/90/180/270 全部取值，无硬编码。
+
+**应用 source→view**（前后摄完全相同）
+
+- 逆时针旋转 `d`（屏幕坐标 `-d`），再乘统一缩放 `scale = max(viewW/orientedW, viewH/orientedH)` 并居中 Center Crop；`sourceToView` 与 `textureViewMatrix` 中**无镜像、无 sensor 旋转**。
+- 示例 `d=0`: `(u,v)`；`d=90`: `(v, S_w − u)`；`d=180`: `(S_w − u, S_h − v)`；`d=270`: `(S_h − v, u)`。
+
+**触摸逆变换**：`view → source`（应用显示变换的逆）→ `buffer = bufferToSource⁻¹`（前摄包含逆时针 sensor 旋转的逆与平台镜像的逆）→ `active array`。镜像只出现一次且与旋转分离。
+
+### 10.3 修改文件清单（相对 5389147）
+
+| 状态 | 文件 | 说明 |
+|---|---|---|
+| M | `app/src/main/java/com/lingmou/aicamera/camera/PreviewTransform.kt` | 新增 `clockwiseRotationMatrix` 辅助；`bufferToSourceMatrix` 按前后摄分别取顺时针/逆时针 sensor 旋转，前摄再镜像一次；`relativeRotationDegrees` 恢复前摄参数按 `-sensor − display` 计算；更新平台规则文档 |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/Camera2Engine.kt` | 仅补充 API 33+/30–32 镜像策略注释；保留 `Build.VERSION.SDK_INT >= TIRAMISU` 才调用 `setMirrorMode(MIRROR_MODE_AUTO)` 的直接守卫；无隐藏 API/反射，未改其他引擎逻辑 |
+| M | `app/src/test/java/com/lingmou/aicamera/camera/PreviewTransformTest.kt` | 重写为 22 条测试：官方方向规则、独立参考实现穷举、硬编码锚点、镜像一次与前后摄差异 |
+| M | `README.md` | 更新预览变换说明（后摄顺时针、前摄逆时针、平台镜像一次、API 版本策略） |
+
+未修改 `applicationId`、Gradle/Kotlin/AGP/依赖、Manifest 权限、CI 工作流、`main`、P2/PR #2；未引入 CameraX、隐藏 API 或 P4 功能。
+
+### 10.4 独立预期坐标测试结果
+
+`PreviewTransformTest` **22/22 通过**（0 失败/0 跳过/0 错误）。测试文件内置按官方规则独立编写的参考函数（`rotatePointCw`/`rotateVectorCw`/`referenceBufferToSource`/`referenceViewToBuffer`），不调用生产代码计算期望值，并对关键场景使用硬编码锚点：
+
+1. `platformSourceDimensionsSwapForSensor90And270Only` — source 尺寸交换。
+2. `displayCompensationIsCounterClockwiseDisplayRotation` — 显示补偿。
+3. `relativeRotationUsesClockwiseForBackAndCounterClockwiseForFrontSensor` — 后摄 `+sensor − display`、前摄 `−sensor − display`（前摄 270 → 90）。
+4. `bufferToSourceMatrixFollowsOfficialDirectionRulesForAllSensors` — 前后摄 × sensor 0/90/180/270 共 8 组 buffer→source 与独立参考逐点比较；硬编码锚点 `(100,200)`：后摄 0/90/180/270 → `(100,200)/(880,100)/(1820,880)/(200,1820)`；前摄 0/90/180/270 → `(1820,200)/(880,1820)/(100,880)/(200,100)`。
+5. `front270CounterClockwiseRotationEqualsClockwise90BeforeMirror` — 前摄 270 逆时针 270 与顺时针 90 等价：`(300,400)→(400,300)`、四角 `(0,0)/(0,1920)/(1080,0)/(1080,1920)`，并与后摄顺时针 270 结果不同。
+6. `viewToBufferMatchesOfficialRulesForAllSensorAndDisplayRotations` — 前后摄 × 4 sensor × 4 display 共 32 组合，中心/四分位/角点与独立参考比较（容差 0.2px）。
+7. `backCameraAnchorsForAllSensorsAndDisplayRotations` — 后摄 90 四方向 + sensor 0/180/270 硬编码锚点（如 `view(270,480)→(480,810)`、d=90 `(300,400)→(300,400)`、d=180 `(270,480)→(1440,270)`、d=270 `(300,400)→(1620,680)`）。
+8. `frontCameraAnchorsForAllSensorsAndDisplayRotations` — 前摄 270 四方向与 0/90/180 锚点：
+   - 竖屏 d=0 `view(270,480)→buffer(480,270)`；四角 `view TL/TR/BL/BR → buffer (0,0)/(0,1080)/(1920,0)/(1920,1080)`；
+   - 横屏 d=90 `view(300,400)→(300,680)`；d=180 `(270,480)→(1440,810)`；d=270 `(300,400)→(1620,400)`；
+   - sensor 0 `(400,300)→(1520,300)`；sensor 90 `(270,480)→(1440,810)`；sensor 180 `(400,300)→(400,780)`。
+9. `frontPlatformMirrorIsAppliedOnceAndSeparatedFromRotation` — 同 sensor 前后摄 `sourceToView`/`textureViewMatrix` 相等；前摄 `bufferToSource` 恰为“逆时针旋转后镜像一次”`(400,300)→(300,400)`，非双重镜像；buffer→source→view→buffer 回到 `(400,300)`。
+10. `frontAndBackWithTypicalSensorsMapSameTapDifferently` — 后摄 90 vs 前摄 270 同点 `(270,480)` 分别 `(480,810)` 与 `(480,270)`。
+11. `frontTouchFocusCornersAndCenterMapToIndependentExpectedSensorCoordinates` — 前摄中心/四角/偏心 sensor：中心 `(960,540)`、四角 `(0,0)/(0,1079)/(1919,0)/(1919,1079)`、偏心 `(480,270)`。
+12. `frontLeftAndRightSymmetricTouchesMapToMirrorSymmetricSensorCoordinates` — 竖屏 `(100,300)→(300,100)`、`(980,300)→(300,979)`；横屏 `(100,400)→(100,679)`、`(1820,400)→(1819,679)`；后摄横屏 `(100,400)→(100,400)` 不镜像。
+13. `forwardAndInverseMappingsAgreeForFrontAndBackAcrossAllRotations` — 32 组合正逆映射一致与 active array 边界。
+14. `textureViewMatrixHasHandDerivedCornerMappingForPortraitLandscapeAndFront` — TextureView 矩阵角点独立预期。
+15. `displayRotationChangeUpdatesMappingAndCameraSwitchDoesNotReuseOldTransform` — 旋转更新、切换前后摄不复用旧矩阵。
+16. `sixteenByNinePreviewCenterCropsUniformlyWithIndependentTouchCoordinates` — 16:9：后摄 view TL→buffer `(0,2073.6)`，前摄 view TL→buffer `(0,230.4)`。
+17. `fourByThreePreviewCenterCropsUniformlyWithIndependentTouchCoordinates` — 4:3：后摄 `(0,2625)`，前摄 `(0,375)`。
+18. `matchingAspectLandscapeViewportHasNoStretchAcrossRotations` — 横屏等比例裁剪。
+19. `sensorZeroNaturalLandscapeDeviceKeepsSourceUnswapped` — sensor 0 不交换，前摄仅镜像 `(300,200)→(980,200)`。
+20. `textureViewMatrixMatchesSharedSourceToViewMapping` — 补充一致性。
+21. `touchMappingIsExactInverseOfDisplayTransform` — 补充正逆互逆。
+22. `boundaryAndInvalidInputsAreHandledSafely` — 越界 clamp、NaN、非法尺寸/active array。
+
+全量 JVM 单测 **82/82 通过**：PreviewTransform 22、CameraAfTracker 10、CameraCatalog 6、CameraControlMath 5、CameraSizeSelector 6、CameraStateMachine 6、PhysicalRoute 7、ResourceRaceGuard 4、TouchFocusMapper 5、PhotoSaver 10、ProjectIdentity 1。
+
+### 10.5 本地验证与 CI
+
+```bash
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest \
+  --continue --stacktrace --no-daemon
+git diff --check
+```
+
+- 本地 exit 0（80 actionable tasks）；`git diff --check` exit 0；JVM 单测 82/82；本地 Lint `0 errors, 3 warnings`；Debug APK 与 AndroidTest APK 构建成功。
+- AndroidTest 源码（`MainActivityTest` 1 条 + `CameraUiTest` 10 条）**仅编译成功；`connectedDebugAndroidTest` 未执行**。
+- CI（代码提交 `f743ad5`）：
+
+| 工作流 | 事件 | 运行编号 | 结果 |
+|---|---|---|---|
+| Android CI | pull_request | `52929905777` | success |
+| Android CI | push | `52929900947` | success |
+| Secret Scan | pull_request | `52929905848` | success |
+| Secret Scan | push | `52929900976` | success |
+
+CI 产物（PR run `52929905777`）：
+
+| Artifact | ID | 压缩包大小 | 到期（UTC） | 内容 |
+|---|---|---|---|---|
+| `lingmou-debug-apks` | `18315710458` | 9,392,613 字节 | 2027-01-14 08:18:31 | `app-debug.apk`、`app-debug-androidTest.apk` |
+| `test-lint-reports` | `18314932160` | 56,637 字节 | 2027-01-14 08:18:33 | JVM 测试 XML/HTML、Lint 报告 |
+
+- 下载：`gh run download 52929905777 -n lingmou-debug-apks`；页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52929905777
+- **当前有效 Debug APK**：`app-debug.apk` **24,586,620 字节**，SHA-256 **`1957485437232de670a9d995456afad3fab780dc1a0c4f7874f6a3dc011370fc`**
+- `app-debug-androidTest.apk`：2,163,736 字节，SHA-256 `de374dd042f851a8d7a93337338a1a6f291a2c719263bb55854cd7c13b6618d9`
+- `lingmou-debug-apks` zip SHA-256：`a26c2562b3c98b123c6fcd88c6734e2b25d330872993e67efff6db4181c3ce44`
+- `test-lint-reports` zip SHA-256：`9ade0cab6667f7cdb717d3f06caac0430d292fed490ca34d0c54faddb30360a6`
+- CI Lint `0 errors, 28 warnings`；CI 单测 82/82；`aapt2`：包名 `com.lingmou.aicamera`、应用名“灵眸相机”、权限仅 `CAMERA`（无 INTERNET/存储权限）
+
+### 10.6 vivo X300 Pro 真机测试状态
+
+**未连接真机，以下全部 `NOT_TESTED`，无截图/日志证据；不得宣称真机验收通过。**
+
+| 编号 | 测试项目 | 状态 |
+|---|---|---|
+| R01～R17 | P3 通用真机清单（后摄/前摄预览、拍照、保存、AF、触摸对焦、变焦、EV、物理路由、恢复、切换、连续运行、异常） | NOT_TESTED |
+| 补充 | 前摄竖屏/横屏方向与单次镜像 | NOT_TESTED |
+| 补充 | 前摄中心/左右/四角触摸对焦落点 | NOT_TESTED |
+| 补充 | API 30–32 平台默认镜像路径 | NOT_TESTED（无对应设备） |
+
+需安装当前有效 APK（SHA-256 `19574854…`）在 vivo X300 Pro（Android 16 / API 36）实测并附截图，由主管 AI 独立审计。
+
+### 10.7 PR #3 状态
+
+- PR #3 https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/3 保持 **open、未合并**；本次提交 `f743ad5` 已推送，PR 描述与验证评论已同步。
+- 未修改 `main`（`dacaeb1…`）、未修改 P2/PR #2；未合并 PR #3；交付状态：**待主管 AI 独立审计 + 待 vivo X300 Pro 真机复测**。
+
+---
+
+## 11. 结论
 
 - P3-Core（Camera2 基础引擎与相机页面）：代码、JVM 单元测试、Lint、Debug/AndroidTest APK 构建与 CI 已完成；**真机验收未执行（not_tested）**。
 - P3-MultiCamera（物理路由）：诊断实现已完成；**物理 ID 2/3/4 均未验证（not_tested）**。
