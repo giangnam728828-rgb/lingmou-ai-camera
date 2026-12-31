@@ -3,8 +3,9 @@
 - 仓库：https://github.com/giangnam728828-rgb/lingmou-ai-camera
 - 开发分支：`feat/p3-camera2-engine`
 - `main` 基线 SHA：`dacaeb1b11b67cd845f216f793a02aa9b20a23be`
-- 最终代码提交 SHA：`49c355548f217d2ca62ead8525e377d6775308e2`（`feat(p3): add camera2 preview capture engine and camera ui`）
-- 交付文档提交：添加本报告与 README 更新的后续文档提交（最新 head 见 PR #3）
+- 初始代码提交 SHA：`49c355548f217d2ca62ead8525e377d6775308e2`
+- P3-AUDIT-FIX-001 修复提交 SHA（当前有效代码）：`68cf12185f951060689474e8d523bd8f9cdd8a00`（`fix(p3): add preview transform matrix, verify MediaStore publish and refine route failure classification`）
+- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效 APK/CI 见第 7 节
 - PR：#3 https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/3（open，未合并，等待主管 AI 独立审计）
 - 基线核对：`git fetch origin` 后 `origin/main = dacaeb1b11b67cd845f216f793a02aa9b20a23be`，与任务书一致；P2 / PR #2 未改动、未合并、未 cherry-pick
 
@@ -221,7 +222,134 @@ APK 实测（从 Artifact 解压）：
 4. 根据真机测试结果决定是否需要补充物理路由导出增强（例如应用内分享 JSON 报告）或稳定性修正。
 5. P3-Core 与 P3-MultiCamera 均需主管 AI 独立审计后，方可进入 P4 AI 视觉模块；本阶段不开始 P4。
 
-## 7. 结论
+## 7. P3-AUDIT-FIX-001 修复记录（三个独立审计问题，当前有效版本）
+
+### 7.1 基本信息
+
+1. 仓库地址：https://github.com/giangnam728828-rgb/lingmou-ai-camera
+2. 分支名称：`feat/p3-camera2-engine`
+3. 修改前 HEAD：`89a11eac7a36b50142a50e925a2510e1e5f3ae61`
+4. 修改后代码 HEAD：`68cf12185f951060689474e8d523bd8f9cdd8a00`（后续仅文档提交，最新 head 见 PR #3）
+5. 修改文件清单（相对 `89a11ea`）：
+
+| 状态 | 文件 | 说明 |
+|---|---|---|
+| A | `app/src/main/java/com/lingmou/aicamera/camera/PreviewTransform.kt` | 纯 Kotlin 仿射矩阵、预览方向/镜像/裁剪缩放/TextureView 矩阵、触摸逆变换 |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/CameraSizeSelector.kt` | 移除旧独立旋转映射，`TouchFocusMapper` 只接收统一变换后的缓冲坐标并生成对焦区域 |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/CameraEngine.kt` | 增加 `updateDisplayRotation`、`updatePreviewViewport` |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/Camera2Engine.kt` | 触摸对焦改用与预览同一套变换的逆变换；显示旋转/视口同步；JPEG 方向复用同一旋转规则 |
+| M | `app/src/main/java/com/lingmou/aicamera/ui/camera/CameraPreview.kt` | 实际调用 `TextureView.setTransform()`，在 Surface 创建/尺寸变化/参数或屏幕方向变化时更新 |
+| M | `app/src/main/java/com/lingmou/aicamera/ui/camera/CameraScreen.kt` | 预览改为全屏容器由矩阵裁剪；注册 DisplayListener 同步屏幕方向；传递预览视口尺寸 |
+| M | `app/src/main/java/com/lingmou/aicamera/ui/camera/CameraViewModel.kt` | 保存/同步 `displayRotationDegrees` 与预览视口尺寸 |
+| M | `app/src/main/java/com/lingmou/aicamera/media/PhotoSaver.kt` | 抽象 `MediaStoreGateway`；校验 `updatePending` 返回值；发布失败清理 Pending 记录并保留原始/清理异常 |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/PhysicalRoute.kt` | 新增 `attempted`、`failureStage`、`failureType`、`explicitUnsupported` 与 `PhysicalRouteEvidence` |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/PhysicalRouteTester.kt` | 仅明确 API 不支持异常判 `unsupported`；普通 `onConfigureFailed`/打开失败/超时/捕获失败判 `failed`；保留失败阶段/类型/消息 |
+| A | `app/src/test/java/com/lingmou/aicamera/camera/PreviewTransformTest.kt` | 预览变换与触摸正逆向测试 11 条 |
+| M | `app/src/test/java/com/lingmou/aicamera/camera/TouchFocusMapperTest.kt` | 改为缓冲坐标到 sensor 坐标/边界/无效输入测试 5 条 |
+| M | `app/src/test/java/com/lingmou/aicamera/camera/PhysicalRouteTest.kt` | 路由状态分类与报告字段测试 7 条 |
+| A | `app/src/test/java/com/lingmou/aicamera/media/PhotoSaverTest.kt` | MediaStore 发布校验与清理失败测试 10 条 |
+| M | `app/src/androidTest/java/com/lingmou/aicamera/CameraUiTest.kt` | 适配新 `PhysicalRouteResult` 字段（仅编译，未执行） |
+| M | `docs/reports/P3-CAMERA2-ENGINE-001-delivery-report.md` | 本修复记录 |
+
+未修改 `main`、P2 分支/PR #2、Gradle/Kotlin/AGP/依赖、Manifest 权限、CI 工作流；未重构 Camera2 引擎主体结构。
+
+### 7.2 F-P3-01 修复说明及测试结果（TextureView 预览变换矩阵）
+
+- 新增纯 Kotlin `PreviewTransformCalculator` / `PreviewTransform` / `AffineMatrix`：
+  - `relativeRotationDegrees`：后摄 `sensorOrientation - displayRotation`，前摄 `sensorOrientation + displayRotation`，归一化 0/90/180/270。
+  - 按旋转后 buffer 尺寸与 view 尺寸计算 `scale = max(viewW/orientedW, viewH/orientedH)`（等比 center-crop），生成包含旋转、前摄水平镜像、缩放、居中平移的 `bufferToView` 仿射矩阵及逆矩阵 `viewToBuffer`。
+  - 生成供 `TextureView.setTransform` 使用的 `textureViewMatrix`（把 buffer 像素直接映射与默认拉伸视图空间组合），并在单测中验证其与正向映射一致。
+- `CameraPreview` 在 `onSurfaceTextureAvailable`、`onSurfaceTextureSizeChanged`、`onSizeChanged`、参数变化（摄像头切换/旋转/前后摄）与 `AndroidView.update` 时调用 `setTransform` 更新矩阵。
+- `CameraScreen` 通过 `DisplayManager.DisplayListener` 监听真实屏幕方向并同步到 ViewModel/引擎与预览组件；预览区域改为全屏容器，由矩阵完成裁剪和缩放，不再靠容器宽高比代替 Camera2 变换。
+- 触摸对焦：UI 点击坐标 → `CameraPreview` 上报的实际视口像素 → 引擎使用**同一** `PreviewTransformCalculator` 计算出的 `viewToBuffer` 逆变换 → `TouchFocusMapper.bufferPointToSensor` 映射到 sensor active array → `focusRect` → `MeteringRectangle`。移除了旧独立旋转/镜像映射函数，避免两套变换不一致。
+- 测试结果：`PreviewTransformTest` **11/11 通过**，覆盖后摄 0/90/180/270、前摄各方向镜像、横竖屏 display rotation、16:9/4:3/竖屏长画幅裁剪缩放、TextureView 矩阵一致性、触摸正向/逆向与 sensor 往返、边界坐标、无效尺寸与无效 active array；`TouchFocusMapperTest` 5/5 通过（缓冲坐标映射、越界 clamp、NaN/非法尺寸、focusRect 边界）。
+- 说明：真实设备上的预览方向/镜像/对焦落点仍需 vivo X300 Pro 实测，见第 7.6 节；本修复仅提供软件与单测证据。
+
+### 7.3 F-P3-02 修复说明及测试结果（MediaStore 发布结果检查）
+
+- `PhotoSaver` 重构为依赖 `MediaStoreGateway`（生产实现 `ContentResolverMediaStoreGateway`，测试使用 FakeGateway），`saveToGallery` 流程：
+  1. insert 返回 null 直接抛 `IOException`，不写入/发布/删除；
+  2. 写入 JPEG 后调用 `gateway.updatePending(uri, false)` 检查返回值，**`<= 0` 视为发布失败**并抛 `IOException("MediaStore publish failed...")`；
+  3. 任一步骤失败（写入、发布返回 0、发布抛异常、非 IO 异常）都在 catch 中删除本次 Pending 记录；
+  4. 删除失败时把清理异常 `addSuppressed` 到原始异常，再抛出原始异常（非 IO 异常包装为 IOException 并保留 cause 与清理 suppressed）；
+  5. 只有发布成功（update > 0）才返回 `SavedPhoto`。
+- 测试结果：`PhotoSaverTest` **10/10 通过**，覆盖插入成功/写入成功/发布成功、插入返回 null、输出流打开失败、写入失败、发布返回 0、发布抛 IOException、非 IO 发布异常包装、发布失败后的 Pending 记录清理、清理失败时保留原始异常并记录 suppressed 清理异常、连续保存文件名唯一。
+
+### 7.4 F-P3-03 修复说明及测试结果（物理路由失败分类）
+
+- `PhysicalRouteEvidence` / `PhysicalRouteDecider.decide` 新规则：
+  - `attempted=false` → `not_tested`（初始状态，未执行不得标记成功）；
+  - `sessionConfigured && previewFrameObserved && jpegCaptured && jpegSaved && physicalResultPresent && error为空` → `success`；
+  - 仅 `explicitUnsupported=true`（`IllegalArgumentException` / `UnsupportedOperationException` 来自 `OutputConfiguration.setPhysicalCameraId` 或 `createCaptureSession` 等明确 API 参数/操作不支持）→ `unsupported`；
+  - 其他所有失败（`onConfigureFailed`、CameraDevice 打开失败/断连/onError、Session/预览/拍照/保存失败、各类超时、取消、未知原因）→ `failed`。
+- `PhysicalRouteTester` 保留 `failureStage`（`open` / `output_configuration` / `session_create` / `session_configure` / `preview` / `capture` / `save` / `timeout` / `cancelled` / `validation`）、`failureType`（异常类名、`SessionConfigureFailed`、`CaptureFailed`、`Timeout`、`CameraDeviceError` 等）与原始 `error` 消息；JSON 报告与摘要同步输出这些字段。
+- 未把任何未测试物理 ID 标记为 `success`；引擎对未声明物理 ID 的校验结果为 `unsupported`（`failureStage=validation`、`failureType=PhysicalCameraIdNotDeclared`）。
+- 测试结果：`PhysicalRouteTest` **7/7 通过**，覆盖明确不支持异常→UNSUPPORTED、普通 Session 配置失败→FAILED、CameraDevice 打开失败→FAILED、路由超时→FAILED、证据完整→SUCCESS、缺失任一证据→FAILED、未执行→NOT_TESTED、摘要/JSON 保留失败阶段/类型/原始消息与转义。
+
+### 7.5 新增/修改测试清单与本地验证
+
+- 新增测试：`PreviewTransformTest` 11 条、`PhotoSaverTest` 10 条；更新：`PhysicalRouteTest` 7 条、`TouchFocusMapperTest` 5 条；`CameraUiTest` 适配新字段（仪器测试）。
+- 全量 JVM 单测 **71/71 通过**：CameraAfTracker 10、CameraCatalog 6、CameraControlMath 5、CameraSizeSelector 6、CameraStateMachine 6、PhysicalRoute 7、PreviewTransform 11、ResourceRaceGuard 4、TouchFocusMapper 5、PhotoSaver 10、ProjectIdentity 1；0 失败 / 0 跳过 / 0 错误。
+- 执行命令：
+
+```bash
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest   --continue --stacktrace --no-daemon
+git diff --check
+```
+
+结果：Gradle exit 0（80 actionable tasks）；`git diff --check` exit 0；本地 Lint `0 errors, 3 warnings`（3 条 `ui-test-manifest 1.7.5 → 1.7.6` 的既有依赖更新提示，无新增严重错误）；CI Lint `0 errors, 28 warnings`。
+Debug APK 与 AndroidTest APK 均构建成功；AndroidTest 仅编译，未执行 `connectedDebugAndroidTest`。
+
+### 7.6 CI、APK 与真机状态
+
+代码提交 `68cf121` 的 CI：
+
+| 工作流 | 事件 | 运行编号 | 结果 |
+|---|---|---|---|
+| Android CI | pull_request | `52919765653` | success |
+| Android CI | push | `52919763939` | success |
+| Secret Scan | pull_request | `52919765631` | success |
+| Secret Scan | push | `52919760851` | success |
+
+产物（PR run `52919765653`）：
+
+| Artifact | ID | 压缩包大小 | 到期（UTC） | 内容 |
+|---|---|---|---|---|
+| `lingmou-debug-apks` | `18311531384` | 9,379,665 字节 | 2027-01-14 07:00:22 | `app-debug.apk`、`app-debug-androidTest.apk` |
+| `test-lint-reports` | `18311675965` | 55,502 字节 | 2027-01-14 07:00:24 | JVM 单测报告、Lint 报告 |
+
+- 下载：`gh run download 52919765653 -n lingmou-debug-apks`，或 https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52919765653 Artifacts
+- **当前有效 Debug APK**：`app-debug.apk` **24,570,236 字节**，SHA-256 **`830588d0fe4c3a799a5af93a6d99193dc0d18c9a362127f67e5183a54311f534`**
+- `app-debug-androidTest.apk`：2,156,076 字节，SHA-256 `4328a6f39ffd202df97f2b572c75509ea78a9417c5223eb4b1ca087bdfaa56b8`
+- `lingmou-debug-apks` zip SHA-256：`1de9ef04430ea65f894260a2b30d87c5dee667541419f98bc87bd838b9167168`
+- `test-lint-reports` zip SHA-256：`6354e599f41a612d2d24ddaffe47decc0b66d227553292e8068beceb69b4ef6b`
+- `aapt2`：包名 `com.lingmou.aicamera`、权限仅 `CAMERA`（无 INTERNET/存储权限）；版本/应用名未变
+
+**真机测试状态（全部 NOT_TESTED）**：
+
+| 项目 | 状态 |
+|---|---|
+| 后置预览方向 | NOT_TESTED |
+| 前置预览方向与镜像 | NOT_TESTED |
+| 触摸对焦实际落点 | NOT_TESTED |
+| 横竖屏切换预览 | NOT_TESTED |
+| JPEG 拍摄与系统图库可见性 | NOT_TESTED |
+| 保存失败时的错误反馈 | NOT_TESTED |
+| 物理摄像头 ID 2 / 3 / 4 实际路由 | NOT_TESTED |
+
+`connectedDebugAndroidTest` 未执行；真机 R01～R17 仍未执行。不得将 AndroidTest 编译成功或 CI 通过视为真机验收通过。
+
+### 7.7 边界、状态与未解决问题
+
+- `main` 未修改（仍为 `dacaeb1b11b67cd845f216f793a02aa9b20a23be`）；P2 分支与 PR #2 未改动（head 仍为 `a12084cda7e1423960f7a3e77b8c660705e17fea`，open）；未创建替代分支；未合并 PR #3。
+- PR #3 状态：**open、未合并**（修复提交后 CI 与最新文档提交 CI 全部成功，详见 PR 评论）。
+- 三个审计问题在代码、测试与报告层面均已处理，当前未发现未解决代码项；真机效果需后续实机验证。
+- 建议改进项（物理路由报告 SAF/分享导出）本次未实现，仍属非阻塞后续项；未引入额外权限或依赖。
+- 未开始 P4，未引入 CameraX/隐藏 API/厂商私有接口，未伪造任何物理摄像头成功结果。
+
+---
+
+## 8. 结论
 
 - P3-Core（Camera2 基础引擎与相机页面）：代码、JVM 单元测试、Lint、Debug/AndroidTest APK 构建与 CI 已完成；**真机验收未执行（not_tested）**。
 - P3-MultiCamera（物理路由）：诊断实现已完成；**物理 ID 2/3/4 均未验证（not_tested）**。
