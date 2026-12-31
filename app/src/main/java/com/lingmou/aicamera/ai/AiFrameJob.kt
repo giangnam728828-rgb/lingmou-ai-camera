@@ -12,10 +12,12 @@ class AiFrameJob(
     private val resource: AutoCloseable,
     private val permit: FramePermit,
     private val gate: AiFrameGate,
+    private val terminalCallbackAction: (() -> Unit)? = null,
     private val releaseAction: (() -> Unit)? = null,
 ) {
     private val closed = AtomicBoolean(false)
     private val finished = AtomicBoolean(false)
+    private val terminalCallbackDone = AtomicBoolean(false)
 
     fun closeOnce() {
         if (closed.compareAndSet(false, true)) {
@@ -36,4 +38,16 @@ class AiFrameJob(
     }
 
     fun isFinished(): Boolean = finished.get()
+
+    /**
+     * Must be called once the underlying Task chain's terminal callbacks (model-use release and
+     * caller callbacks) have finished — even when a callback throws. Releases the callback-executor
+     * lease exactly once; separate from [finish] so the executor is never shut down before the
+     * terminal cleanup chain completes.
+     */
+    fun onTerminalCallbackComplete() {
+        if (terminalCallbackDone.compareAndSet(false, true)) {
+            terminalCallbackAction?.invoke()
+        }
+    }
 }

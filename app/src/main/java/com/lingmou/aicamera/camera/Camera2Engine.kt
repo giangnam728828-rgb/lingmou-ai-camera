@@ -29,6 +29,7 @@ import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.lingmou.aicamera.ai.AiAnalysisDispatcher
 import com.lingmou.aicamera.ai.AiAnalysisRunner
+import com.lingmou.aicamera.ai.AiCallbackExecutorCoordinator
 import com.lingmou.aicamera.ai.AiFrameContext
 import com.lingmou.aicamera.ai.AiFailurePolicy
 import com.lingmou.aicamera.ai.AiFailurePolicyConfig
@@ -60,6 +61,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Camera2 implementation of [CameraEngine]. All Camera2 objects and state are confined to a
@@ -79,9 +81,9 @@ class Camera2Engine(
     private val saverExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "lingmou-photo-save").apply { isDaemon = true }
     }
-    private val aiExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "lingmou-ai").apply { isDaemon = true }
-    }
+    private val aiCallbackCoordinator = AiCallbackExecutorCoordinator(
+        onCallbackError = { error -> Log.e("LingmouAi", "AI callback failed", error) },
+    )
     private val aiAssistant = MlKitAiAssistant()
     private val aiRunner = AiAnalysisRunner()
     private val aiGate = AiFrameGate()
@@ -101,7 +103,7 @@ class Camera2Engine(
         gate = aiGate,
         watchdogTimeoutMs = MlKitAiAssistant.WATCHDOG_TIMEOUT_MS,
         watchdogScheduler = ScheduledWatchdogScheduler,
-        callbackExecutor = aiExecutor,
+        callbackExecutor = aiCallbackCoordinator,
     )
     private val aiFailurePolicy = AiFailurePolicy()
     private val aiFailureLedger = AiFrameFailureLedger(aiFailurePolicy) { aiGate.currentGeneration() }
@@ -117,6 +119,7 @@ class Camera2Engine(
     private var listener: CameraEngine.Listener? = null
 
     private val machine = CameraStateMachine(CameraState.NO_PERMISSION)
+    private val closeInvoked = AtomicBoolean(false)
 
     private var permissionGranted = false
     private var started = false
@@ -637,6 +640,8 @@ class Camera2Engine(
     }
 
     override fun close() {
+        // Idempotent: repeated close calls must not race camera thread teardown or AI executor state.
+        if (!closeInvoked.compareAndSet(false, true)) return
         listener = null
         val latch = CountDownLatch(1)
         cameraThread.post {
@@ -654,19 +659,17 @@ class Camera2Engine(
         }
         cameraThread.close()
         saverExecutor.shutdown()
-        aiTimeoutSupervisor.close()
-        aiAnalysisDispatcher.close()
+        // Request model-client close on the callback executor (non-blocking), then stop admitting
+        // new AI Task chains. Existing Task leases keep the callback executor alive until their
+        // real success/failure/cancel callbacks finish cleanup; the executor shuts down only then.
         try {
-            aiExecutor.execute {
-                try {
-                    aiAssistant.requestClose()
-                } catch (_: Throwable) {
-                }
-            }
+            aiCallbackCoordinator.execute(Runnable { aiAssistant.requestClose() })
         } catch (_: Throwable) {
             aiAssistant.requestClose()
         }
-        aiExecutor.shutdown()
+        aiCallbackCoordinator.requestShutdown()
+        aiTimeoutSupervisor.close()
+        aiAnalysisDispatcher.close()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1114,11 +1117,13 @@ class Camera2Engine(
             val sensorOrientation = caps.sensorOrientation
             val permit = guard.acquirePermit { aiGate.tryAcquire(frameGeneration) } ?: return@guarded
             var watchToken = -1L
+            var callbackLease: AiCallbackExecutorCoordinator.TaskLease? = null
             val sourceImage = image
             val job = AiFrameJob(
                 resource = sourceImage,
                 permit = permit,
                 gate = aiGate,
+                terminalCallbackAction = { callbackLease?.release() },
                 releaseAction = {
                     finishAiReaderAfterFrame(reader)
                     if (watchToken >= 0L) aiTimeoutSupervisor.onFrameFinished(watchToken)
@@ -1129,65 +1134,83 @@ class Camera2Engine(
                 // Degraded/closed supervisor: do not submit; finally releases lease, permit, image.
                 return@guarded
             }
-            // From here the job owns exactly-once release of image + permit + reader lease,
-            // including stale generation, watchdog expiry, inference failure and executor rejection.
+            val lease = aiCallbackCoordinator.tryAcquireTaskLease()
+            if (lease == null) {
+                // Engine shutdown already requested: reject this new AI task chain and let the
+                // handoff guard release Reader lease/permit/image exactly once.
+                aiTimeoutSupervisor.onFrameFinished(watchToken)
+                return@guarded
+            }
+            callbackLease = lease
+            // From here the job owns exactly-once release of image + permit + reader lease +
+            // callback-executor lease, including stale generation, watchdog expiry, inference
+            // failure, callback exceptions and executor rejection.
             guard.markHandedOff()
-            val submitted = AiFrameHandoff.trySubmit(aiExecutor, job) {
-                try {
-                    if (!aiGate.isCurrent(frameGeneration)) {
-                        // Stale generation: no UI update, but resources are still released once.
-                        job.finish(success = false, error = null, expired = false)
-                        return@trySubmit
-                    }
-                    aiAssistant.analyzeAsync(
-                        job = job,
-                        image = sourceImage,
-                        rotationDegrees = sensorOrientation,
-                        chainRunner = aiTaskChainRunner,
-                        onCompleted = { raw, expired ->
-                            aiFailureLedger.onFrameSuccess(frameGeneration, expired)
-                            if (expired || !aiGate.isCurrent(frameGeneration)) return@analyzeAsync
-                            aiAnalysisDispatcher.submit(
-                                generation = frameGeneration,
-                                compute = {
-                                    if (aiRunnerGeneration != frameGeneration) {
-                                        aiRunner.reset()
-                                        aiRunnerGeneration = frameGeneration
-                                    }
-                                    aiRunner.analyze(
-                                        labels = raw.labels,
-                                        facesSource = raw.facesSource,
-                                        lumaSource = raw.lumaSource,
-                                        sourceWidth = raw.sourceWidth,
-                                        sourceHeight = raw.sourceHeight,
-                                        context = context,
-                                    )
-                                },
-                                onUi = { analysis ->
-                                    // Delivered on the main thread; camera state is applied on CameraThread.
-                                    handler.post {
-                                        if (g == generation && aiEnabled && aiPlan.aiAvailable &&
-                                            aiGate.isCurrent(frameGeneration)
-                                        ) {
-                                            aiUiState = AiUiReducer.onAnalysis(aiUiState, analysis)
-                                            notifyAiState()
+            val submitted = try {
+                AiFrameHandoff.trySubmit(aiCallbackCoordinator, job) {
+                    try {
+                        if (!aiGate.isCurrent(frameGeneration)) {
+                            // Stale generation: no UI update, but resources are still released once.
+                            job.finish(success = false, error = null, expired = false)
+                            job.onTerminalCallbackComplete()
+                            return@trySubmit
+                        }
+                        aiAssistant.analyzeAsync(
+                            job = job,
+                            image = sourceImage,
+                            rotationDegrees = sensorOrientation,
+                            chainRunner = aiTaskChainRunner,
+                            onCompleted = { raw, expired ->
+                                aiFailureLedger.onFrameSuccess(frameGeneration, expired)
+                                if (expired || !aiGate.isCurrent(frameGeneration)) return@analyzeAsync
+                                aiAnalysisDispatcher.submit(
+                                    generation = frameGeneration,
+                                    compute = {
+                                        if (aiRunnerGeneration != frameGeneration) {
+                                            aiRunner.reset()
+                                            aiRunnerGeneration = frameGeneration
                                         }
-                                    }
-                                },
-                            )
-                        },
-                        onFailure = { failure, expired ->
-                            onAiFrameFailure(g, frameGeneration, failure, expired)
-                        },
-                    )
-                } catch (t: Throwable) {
-                    job.finish(success = false, error = t, expired = false)
-                    if (t is Error) throw t
-                    Log.w("LingmouAi", "AI analyzeAsync launch failed; frame dropped", t)
+                                        aiRunner.analyze(
+                                            labels = raw.labels,
+                                            facesSource = raw.facesSource,
+                                            lumaSource = raw.lumaSource,
+                                            sourceWidth = raw.sourceWidth,
+                                            sourceHeight = raw.sourceHeight,
+                                            context = context,
+                                        )
+                                    },
+                                    onUi = { analysis ->
+                                        // Delivered on the main thread; camera state is applied on CameraThread.
+                                        handler.post {
+                                            if (g == generation && aiEnabled && aiPlan.aiAvailable &&
+                                                aiGate.isCurrent(frameGeneration)
+                                            ) {
+                                                aiUiState = AiUiReducer.onAnalysis(aiUiState, analysis)
+                                                notifyAiState()
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                            onFailure = { failure, expired ->
+                                onAiFrameFailure(g, frameGeneration, failure, expired)
+                            },
+                        )
+                    } catch (t: Throwable) {
+                        job.finish(success = false, error = t, expired = false)
+                        job.onTerminalCallbackComplete()
+                        if (t is Error) throw t
+                        Log.w("LingmouAi", "AI analyzeAsync launch failed; frame dropped", t)
+                    }
                 }
+            } catch (t: Throwable) {
+                // AiFrameHandoff cleaned the job before rethrowing an Error.
+                job.onTerminalCallbackComplete()
+                throw t
             }
             if (!submitted) {
-                // Executor rejection: AiFrameHandoff already finished the job and released resources.
+                // Executor rejection: AiFrameHandoff already finished the job; release callback lease.
+                job.onTerminalCallbackComplete()
             }
         }
     }

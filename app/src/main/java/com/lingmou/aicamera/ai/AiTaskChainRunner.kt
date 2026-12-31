@@ -148,7 +148,11 @@ class AiTaskChainRunner(
             }
         }
         when (action.first) {
-            ChainAction.COMPLETE -> onCompleted(action.second)
+            ChainAction.COMPLETE -> try {
+                onCompleted(action.second)
+            } finally {
+                job.onTerminalCallbackComplete()
+            }
             ChainAction.NEXT -> startStage(job, state, stages, onStageResult, onCompleted, onStageFailed)
             ChainAction.NONE -> Unit
         }
@@ -170,7 +174,11 @@ class AiTaskChainRunner(
             job.finish(success = false, error = error, expired = state.expired)
             state.expired
         }
-        onStageFailed(stage, error, expired)
+        try {
+            onStageFailed(stage, error, expired)
+        } finally {
+            job.onTerminalCallbackComplete()
+        }
     }
 
     private fun finishSuccess(job: AiFrameJob, state: ChainState, onCompleted: (Boolean) -> Unit) {
@@ -181,7 +189,11 @@ class AiTaskChainRunner(
             job.finish(success = true, error = null, expired = state.expired)
             state.expired
         }
-        onCompleted(expired)
+        try {
+            onCompleted(expired)
+        } finally {
+            job.onTerminalCallbackComplete()
+        }
     }
 
     private enum class ChainAction { NONE, NEXT, COMPLETE }

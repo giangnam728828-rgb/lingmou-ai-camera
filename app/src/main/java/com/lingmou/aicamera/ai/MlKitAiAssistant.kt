@@ -128,8 +128,12 @@ class MlKitAiAssistant : AutoCloseable {
     ) {
         if (!modelClients.tryBeginUse()) {
             val error = AiModelInitException("AI model client is closing or closed")
-            job.finish(success = false, error = error, expired = false)
-            onFailure(error, false)
+            try {
+                job.finish(success = false, error = error, expired = false)
+                onFailure(error, false)
+            } finally {
+                job.onTerminalCallbackComplete()
+            }
             return
         }
         val leaseReleased = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -146,22 +150,34 @@ class MlKitAiAssistant : AutoCloseable {
                 is AiFrameInputException -> t
                 else -> AiFrameInputException("AI frame preparation failed", t)
             }
-            job.finish(success = false, error = classified, expired = false)
-            onFailure(classified, false)
+            try {
+                job.finish(success = false, error = classified, expired = false)
+                onFailure(classified, false)
+            } finally {
+                job.onTerminalCallbackComplete()
+            }
             return
         }
         val labelerClient = labeler ?: run {
             releaseModelUse()
             val error = AiModelInitException("labeler unavailable")
-            job.finish(success = false, error = error, expired = false)
-            onFailure(error, false)
+            try {
+                job.finish(success = false, error = error, expired = false)
+                onFailure(error, false)
+            } finally {
+                job.onTerminalCallbackComplete()
+            }
             return
         }
         val faceClient = faceDetector ?: run {
             releaseModelUse()
             val error = AiModelInitException("face detector unavailable")
-            job.finish(success = false, error = error, expired = false)
-            onFailure(error, false)
+            try {
+                job.finish(success = false, error = error, expired = false)
+                onFailure(error, false)
+            } finally {
+                job.onTerminalCallbackComplete()
+            }
             return
         }
 
@@ -183,47 +199,68 @@ class MlKitAiAssistant : AutoCloseable {
                 }
             },
         )
-        chainRunner.run(
-            job = job,
-            stages = stages,
-            onStageResult = { index, result ->
-                if (index == 0 && result is List<*>) {
-                    @Suppress("UNCHECKED_CAST")
-                    labels = mapLabels(result as List<ImageLabel>)
-                }
-                if (index == 1 && result is List<*>) {
-                    @Suppress("UNCHECKED_CAST")
-                    facesSource = mapFaces(result as List<Face>, prepared.sourceWidth, prepared.sourceHeight)
-                }
-            },
-            onCompleted = { expired ->
-                releaseModelUse()
-                onCompleted(
-                    MlKitFrameRaw(
-                        labels = labels,
-                        facesSource = facesSource,
-                        lumaSource = prepared.lumaSource,
-                        sourceWidth = prepared.sourceWidth,
-                        sourceHeight = prepared.sourceHeight,
-                    ),
-                    expired,
-                )
-            },
-            onStageFailed = { stage, error, expired ->
-                releaseModelUse()
-                val classified = when (error) {
-                    is AiFrameInferenceException -> error
-                    is AiTaskCanceledException -> error
-                    else -> AiFrameInferenceException(
-                        stage = if (stage == 0) "labeling" else "face-detection",
-                        message = "${error.javaClass.simpleName}: ${error.message}",
-                        cause = error,
+        try {
+            chainRunner.run(
+                job = job,
+                stages = stages,
+                onStageResult = { index, result ->
+                    if (index == 0 && result is List<*>) {
+                        @Suppress("UNCHECKED_CAST")
+                        labels = mapLabels(result as List<ImageLabel>)
+                    }
+                    if (index == 1 && result is List<*>) {
+                        @Suppress("UNCHECKED_CAST")
+                        facesSource = mapFaces(result as List<Face>, prepared.sourceWidth, prepared.sourceHeight)
+                    }
+                },
+                onCompleted = { expired ->
+                    releaseModelUse()
+                    onCompleted(
+                        MlKitFrameRaw(
+                            labels = labels,
+                            facesSource = facesSource,
+                            lumaSource = prepared.lumaSource,
+                            sourceWidth = prepared.sourceWidth,
+                            sourceHeight = prepared.sourceHeight,
+                        ),
+                        expired,
                     )
-                }
-                onFailure(classified, expired)
-            },
-            onWatchdogExpired = onWatchdogExpired,
-        )
+                },
+                onStageFailed = { stage, error, expired ->
+                    releaseModelUse()
+                    val classified = when (error) {
+                        is AiFrameInferenceException -> error
+                        is AiTaskCanceledException -> error
+                        else -> AiFrameInferenceException(
+                            stage = if (stage == 0) "labeling" else "face-detection",
+                            message = "${error.javaClass.simpleName}: ${error.message}",
+                            cause = error,
+                        )
+                    }
+                    onFailure(classified, expired)
+                },
+                onWatchdogExpired = onWatchdogExpired,
+            )
+        } catch (t: Throwable) {
+            releaseModelUse()
+            val alreadyFinished = job.isFinished()
+            try {
+                job.finish(success = false, error = t, expired = false)
+            } finally {
+                job.onTerminalCallbackComplete()
+            }
+            if (t is Error) throw t
+            if (!alreadyFinished && t !is AiFrameInferenceException && t !is AiTaskCanceledException) {
+                onFailure(
+                    AiFrameInferenceException(
+                        stage = "task-chain",
+                        message = "${t.javaClass.simpleName}: ${t.message}",
+                        cause = t,
+                    ),
+                    false,
+                )
+            }
+        }
     }
 
     /** Marks the model clients for close; actual close waits for in-flight chains to terminate. */

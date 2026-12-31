@@ -406,4 +406,106 @@ class AiAsyncLifecycleTest {
         assertTrue(callbackRuns.get() >= 1)
         assertEquals(1, resource.closeCount.get())
     }
+
+    @Test
+    fun terminalCallbackActionWaitsUntilTerminalCallbackCompletes() {
+        val (gate, permit) = newGateAndPermit()
+        val resource = FakeResource()
+        var terminalCount = 0
+        var terminalCountDuringCallback = -1
+        val job = AiFrameJob(resource, permit, gate, terminalCallbackAction = { terminalCount++ })
+        val labelTask = FakeTask(listOf("Sky"))
+        AiTaskChainRunner(gate, watchdogTimeoutMs = 0L).run(
+            job = job,
+            stages = listOf({ labelTask }),
+            onStageResult = { _, _ -> },
+            onCompleted = { terminalCountDuringCallback = terminalCount },
+            onStageFailed = { _, _, _ -> },
+        )
+        labelTask.complete(listOf("Sky"))
+        assertEquals("callback-executor lease must stay held during onCompleted", 0, terminalCountDuringCallback)
+        assertEquals(1, terminalCount)
+        assertEquals(1, resource.closeCount.get())
+        assertFalse(gate.busy())
+    }
+
+    @Test
+    fun terminalCallbackActionRunsOnceWhenOnCompletedThrows() {
+        val (gate, permit) = newGateAndPermit()
+        val resource = FakeResource()
+        var terminalCount = 0
+        val job = AiFrameJob(resource, permit, gate, terminalCallbackAction = { terminalCount++ })
+        val labelTask = FakeTask(listOf("Sky"))
+        AiTaskChainRunner(gate, watchdogTimeoutMs = 0L).run(
+            job = job,
+            stages = listOf({ labelTask }),
+            onStageResult = { _, _ -> },
+            onCompleted = { throw IllegalStateException("onCompleted boom") },
+            onStageFailed = { _, _, _ -> },
+        )
+        var caught: Throwable? = null
+        try {
+            labelTask.complete(listOf("Sky"))
+        } catch (t: Throwable) {
+            caught = t
+        }
+        assertTrue(caught is IllegalStateException)
+        assertEquals(1, resource.closeCount.get())
+        assertFalse(gate.busy())
+        assertEquals(1, terminalCount)
+        job.onTerminalCallbackComplete()
+        assertEquals(1, terminalCount)
+    }
+
+    @Test
+    fun terminalCallbackActionRunsOnceWhenOnStageFailedThrows() {
+        val (gate, permit) = newGateAndPermit()
+        val resource = FakeResource()
+        var terminalCount = 0
+        val job = AiFrameJob(resource, permit, gate, terminalCallbackAction = { terminalCount++ })
+        val labelTask = FakeTask(listOf<String>())
+        AiTaskChainRunner(gate, watchdogTimeoutMs = 0L).run(
+            job = job,
+            stages = listOf({ labelTask }),
+            onStageResult = { _, _ -> },
+            onCompleted = { },
+            onStageFailed = { _, _, _ -> throw IllegalStateException("onStageFailed boom") },
+        )
+        var caught: Throwable? = null
+        try {
+            labelTask.fail(IllegalStateException("label failed"))
+        } catch (t: Throwable) {
+            caught = t
+        }
+        assertTrue(caught is IllegalStateException)
+        assertEquals(1, resource.closeCount.get())
+        assertFalse(gate.busy())
+        assertEquals(1, terminalCount)
+        job.onTerminalCallbackComplete()
+        assertEquals(1, terminalCount)
+    }
+
+    @Test
+    fun stageResultExceptionFinishesJobAndReleasesTerminalActionOnce() {
+        val (gate, permit) = newGateAndPermit()
+        val resource = FakeResource()
+        var terminalCount = 0
+        var failureCount = 0
+        val job = AiFrameJob(resource, permit, gate, terminalCallbackAction = { terminalCount++ })
+        val labelTask = FakeTask(listOf("Sky"))
+        AiTaskChainRunner(gate, watchdogTimeoutMs = 0L).run(
+            job = job,
+            stages = listOf({ labelTask }),
+            onStageResult = { _, _ -> throw IllegalStateException("stage result boom") },
+            onCompleted = { },
+            onStageFailed = { _, _, _ -> failureCount++ },
+        )
+        labelTask.complete(listOf("Sky"))
+        assertEquals(1, resource.closeCount.get())
+        assertFalse(gate.busy())
+        assertEquals(1, failureCount)
+        assertEquals(1, terminalCount)
+        job.onTerminalCallbackComplete()
+        assertEquals(1, terminalCount)
+    }
 }
