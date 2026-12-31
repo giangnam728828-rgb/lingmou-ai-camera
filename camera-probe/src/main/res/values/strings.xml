@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">灵眸相机能力诊断</string>
+    <string name="camera_permission_rationale">能力诊断需要相机权限以读取 Camera2 能力并执行预览与拍摄测试。未获得权限时无法扫描摄像头。</string>
+</resources>
