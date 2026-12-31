@@ -1,0 +1,217 @@
+# P2-X300-CAPABILITY-001｜vivo X300 Pro 相机能力侦察工具交付报告
+
+| 项目 | 内容 |
+|---|---|
+| 任务编号 | P2-X300-CAPABILITY-001 |
+| 报告日期 | 2026-12-31（UTC+8） |
+| 仓库 | https://github.com/giangnam728828-rgb/lingmou-ai-camera |
+| 开发分支 | `feat/p2-x300-capability-probe` |
+| 基线分支 / SHA | `main` / `dacaeb1b11b67cd845f216f793a02aa9b20a23be` |
+| 启动前置条件 | `main` 的 Android CI run `52902334702` 已核实为 success |
+| 功能提交 SHA（代码验证提交） | `8338e4324daf23cff65bbb2638e68798d8b8bbf5` |
+| 正式 PR | 见交付消息 / GitHub Pull requests 页面（`feat/p2-x300-capability-probe` → `main`） |
+| 审计状态 | **待主管 AI 审计**；未合并 main，不宣称 P2 真机能力验收通过 |
+
+> 本报告的 CI 与 Artifact 数据对应功能提交 `8338e43`。后续仅文档/交付报告的提交不改变代码与 APK 产物，其检查结果以 PR 的 Checks 与交付消息为准。
+
+---
+
+## 1. 交付要求完成情况
+
+| # | 要求 | 状态 | 证据 |
+|---|---|---|---|
+| 1 | 新增独立诊断模块 `:camera-probe`，独立安装运行 | 完成 | `settings.gradle.kts` 注册；`camera-probe/build.gradle.kts`；APK 包名 `com.lingmou.aicamera.probe`、应用名“灵眸相机能力诊断” |
+| 2 | 枚举 Camera ID、逻辑/物理摄像头映射、能力字段读取 | 完成（代码 + JVM 单测；真机数据待用户执行） | `Camera2Inspector.kt`、`CapabilityMapper.kt`、`ProbeModels.kt` |
+| 3 | 逐个摄像头预览与 JPEG 拍摄验证 | 已实现（真机未执行） | `CameraRuntimeTester.runPreviewAndJpegTest`、`runAllPreviewJpeg`、UI“依次测试全部可打开摄像头” |
+| 4 | AF / 手动曝光与 ISO 验证 | 已实现（真机未执行） | `runAfTest`、`runManualExposureTest`，读取 CaptureResult 实际值 |
+| 5 | RAW / HDR 处理 | RAW 单次 DNG 测试已实现；HDR 仅记录公共 API 信息 | `runRawTest`、`HdrPayload`、`limitations` |
+| 6 | Compose 诊断界面与导出 JSON / Markdown | 完成 | `MainActivity.kt`、`ProbeController.kt`、`ProbeMarkdown.kt`、SAF `CreateDocument` |
+| 7 | JVM 单元测试与 CI | 完成 | 25 个 JVM 单测通过；CI 运行 `52904086629` success |
+| 8 | 独立 APK Artifact `lingmou-camera-probe-debug-apk` | 完成 | Artifact ID `18303229949`（8,500,450 字节，14 天保留） |
+| 9 | 不修改 `:app` 正式工程、不升级依赖、不添加网络权限 | 完成 | `git diff --name-only -- app/` 为空；`camera-probe` Manifest 仅 `CAMERA`；APK 权限实测无 `INTERNET` |
+
+---
+
+## 2. 变更文件清单
+
+相对基线 `dacaeb1` 的功能提交 `8338e43`：
+
+| 文件 | 变更 |
+|---|---|
+| `settings.gradle.kts` | 增加 `include(":camera-probe")` |
+| `.github/workflows/android.yml` | Gradle 步骤执行 `:app` 与 `:camera-probe` 的单元测试、Lint、APK 构建；新增 `lingmou-camera-probe-debug-apk` 与 `camera-probe-test-lint-reports` 上传步骤；原有 Artifact 步骤与 Secret Scan 未改 |
+| `camera-probe/build.gradle.kts` | 新模块构建配置（namespace/applicationId `com.lingmou.aicamera.probe`，沿用现有版本目录，无新增依赖坐标/无升级） |
+| `camera-probe/src/main/AndroidManifest.xml` | 仅声明 `CAMERA` 权限与相机特性；未声明 `INTERNET` |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/ProbeModels.kt` | 报告数据模型与 JSON 顶层结构、默认 limitations |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/CapabilityMapper.kt` | 纯 Kotlin 枚举映射、逻辑/物理判定、手动测试参数选择、尺寸选择、能力评估 |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/JsonWriter.kt` | 无依赖 JSON 序列化（处理转义、null、NaN/Infinity→null） |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/ProbeMarkdown.kt` | Markdown 报告渲染 |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/Camera2Inspector.kt` | 公开 Camera2 能力枚举与逻辑/物理摄像头映射读取 |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/CameraRuntimeTester.kt` | 预览/JPEG、AF、手动曝光/ISO、RAW (DNG) 运行时测试与资源释放 |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/ProbeController.kt` | 状态管理、单线程执行、SAF 导出、预览 Surface 生命周期 |
+| `camera-probe/src/main/java/com/lingmou/aicamera/probe/MainActivity.kt`、`ProbeTheme.kt` | Compose 界面与主题 |
+| `camera-probe/src/main/res/**` | 应用名、主题、图标、data_extraction_rules（禁用备份/迁移）、权限说明 |
+| `camera-probe/src/test/java/com/lingmou/aicamera/probe/**` | 25 个 JVM 单元测试（枚举映射、未知枚举、空字段/null、能力前提、尺寸选择、JSON 序列化与解析校验、Markdown、隐私限制） |
+| `README.md` | 更新当前阶段为 P2、模块说明、构建命令、CI 命令、Artifact 列表与真机未验证声明 |
+| `docs/tasks/P2-X300-CAPABILITY-001.md` | 任务书归档 |
+| `docs/reports/P2-X300-CAPABILITY-001-delivery-report.md` | 本报告 |
+
+未改动：`app/**`（0 文件变更）、根 `build.gradle.kts`、`gradle/libs.versions.toml`、Gradle Wrapper、`settings.gradle.kts` 的既有仓库配置、`secret-scan.yml`、P1 文档。未添加 LICENSE、未引入 CameraX/ML/AI SDK。
+
+---
+
+## 3. 实现说明
+
+### 3.1 设备信息与隐私边界
+
+- 仅记录 `Build.MANUFACTURER/BRAND/MODEL/DEVICE/PRODUCT`、`Build.VERSION.RELEASE/SDK_INT`、`Build.DISPLAY` 与报告时间/schemaVersion。
+- 未读取或写入 IMEI、序列号、Android ID、账户、定位等标识。
+- 诊断 Manifest 仅 `android.permission.CAMERA`；`aapt2 dump permissions` 实测输出仅 `CAMERA` 与 AndroidX 自动生成的 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，**无 `INTERNET`**。
+- 测试图片写入应用私有目录 `cacheDir/probe_outputs/`，不写入公共相册、不上传；报告只记录格式/尺寸/字节数/SHA-256/文件名，不嵌入照片内容。
+- 导出使用 Storage Access Framework（`ActivityResultContracts.CreateDocument`），未申请旧式存储权限。
+
+### 3.2 Camera ID 与逻辑/物理摄像头
+
+- 通过 `CameraManager.cameraIdList` 枚举；每个 ID 读取 `LENS_FACING`、`INFO_SUPPORTED_HARDWARE_LEVEL`、`REQUEST_AVAILABLE_CAPABILITIES`、焦距、光圈、传感器物理尺寸、像素阵列/有效阵列、`CONTROL_ZOOM_RATIO_RANGE`、`physicalCameraIds`、闪光灯等。
+- 逻辑摄像头：检查 `LOGICAL_MULTI_CAMERA` capability，读取 `physicalCameraIds`，对每个物理 ID 调用 `getCameraCharacteristics(physicalId)` 读取其 Characteristics；`openable` 仅当该物理 ID 实际出现在 `cameraIdList` 时为 `true`，否则明确 `false`，**不会**对不在 `cameraIdList` 的物理 ID 调用 `openCamera`。
+- 不做 Camera ID 与镜头角色的硬编码推断；未出现“主摄/超广角/长焦”等推断字段，所有字段来自设备实际返回（缺失为 `null` / Markdown 显示 `not_reported`）。
+- 未知枚举统一输出 `UNKNOWN(<value>)`（如 `UNKNOWN(99)`），未知错误码输出 `ERROR_UNKNOWN(<value>)`，不猜测语义。
+
+### 3.3 能力字段
+
+读取并序列化：曝光时间范围、ISO 范围、最大模拟增益、AF/AE/AWB 模式、OIS 模式、视频防抖模式、曝光补偿范围与步长、场景模式、可用 Request Keys / Result Keys（`getAvailableCaptureRequestKeys()` / `getAvailableCaptureResultKeys()`）、输出格式与尺寸（遍历 `StreamConfigurationMap.getOutputFormats()`，对每个格式记录全部尺寸与最大尺寸的 `getOutputMinFrameDuration`）、RAW 能力与 `RAW_SENSOR` 格式可用性、`CameraExtensionCharacteristics.getSupportedExtensions()`（API 31+，失败时记录 `extensionsQueryError`）。缺失字段保留 `null`，不填推测值。
+
+### 3.4 运行时测试（真实设备执行逻辑）
+
+- **预览 + JPEG**：每个摄像头逐个打开（同一时刻只打开一个），使用 `TextureView` 的 `SurfaceTexture` 作为真实预览 Surface + `ImageReader(JPEG)`；设置缓冲尺寸到设备公布的支持尺寸（≤2.5MP 的最大预览尺寸、≤12MP 的最大 JPEG 尺寸），建立 `SessionConfiguration`，`setRepeatingRequest` 等待至少一帧 `CaptureResult`，再 `session.capture` 拍摄一次 JPEG；读取 `CaptureResult`（`SENSOR_EXPOSURE_TIME`、`SENSOR_SENSITIVITY`、`CONTROL_AE_MODE/STATE`、`CONTROL_AF_STATE`、`CONTROL_MODE`、`LENS_STATE`）并记录输出格式/尺寸/字节数/SHA-256。`finally` 中关闭 `Image`、停止重复请求、关闭 Session、ImageReader、CameraDevice（等待 `onClosed` 至多 800ms）。
+- **AF**：先检查发布的 AF 模式；仅存在非 OFF 模式时执行。选择 `AUTO`/`MACRO`/`CONTINUOUS_PICTURE`/`CONTINUOUS_VIDEO` 中可用模式，`TEMPLATE_PREVIEW` 建立预览后发送 `CONTROL_AF_TRIGGER=START`；记录请求值、观察到的 AF 状态序列、最终 `CaptureResult.CONTROL_AF_STATE`；`FOCUSED_LOCKED` 记 success，`NOT_FOCUSED_LOCKED` 记 failed 并保留实际状态，4.5s 超时记 timeout；无可用模式记 `unsupported`。
+- **手动曝光 / ISO**：要求 `MANUAL_SENSOR`、AE 模式含 `OFF`、可用 Request Keys 含 `SENSOR_SENSITIVITY`/`SENSOR_EXPOSURE_TIME`/`CONTROL_AE_MODE`、ISO 与曝光范围有效，否则记 `unsupported`。满足条件后使用保守参数（ISO 目标 200、曝光目标 10ms，按设备范围 clamp），测试前在请求中设 `CONTROL_AE_MODE=OFF` 并记录该前提，关闭闪光灯（`FLASH_MODE=OFF`，仅在设备支持该 key 时设置），拍摄单张 JPEG；**以 CaptureResult 实际返回的 `SENSOR_SENSITIVITY`、`SENSOR_EXPOSURE_TIME` 与请求值是否一致判定成功**，不一致记 failed 并记录两者；测试后发送 `CONTROL_AE_MODE=ON` 的恢复请求并记录是否收到 AE ON 的 CaptureResult。
+- **RAW / DNG**：先检查 `RAW` capability 与 `RAW_SENSOR` 输出格式；选择 ≤32MP 的 RAW 尺寸（保守限制避免 OOM），仅 `RAW_SENSOR` + `TEMPLATE_STILL_CAPTURE` 单次捕获，使用 `DngCreator.writeImage()` 写入应用私有目录 `.dng`；若格式支持但尺寸超过 32MP，记 `not_executed` 并明确原因；失败保留异常类型/消息，不将格式声明写成“DNG 拍摄成功”。
+- **HDR**：仅记录公共 API 可确认的 Scene Modes 与 `CameraExtensionCharacteristics` 声明，并附注“不代表 vivo 系统相机私有 HDR/夜景/人像算法可被第三方 APP 调用”；未做 Extension 拍摄，`limitations` 中明确说明。
+- 所有运行时测试由用户在界面主动点击触发；不存在后台自动拍摄。
+
+### 3.5 界面与导出
+
+Compose 单页（可滚动）包含：隐私与离线说明、权限与扫描、设备信息、实时预览（TextureView）、Camera ID 列表、所选 Camera 详细信息、测试与导出按钮、运行时测试结果、进度与错误日志、限制说明。`导出 JSON` / `导出 Markdown` 通过 SAF `CreateDocument` 由用户选择保存位置。JSON 顶层键顺序固定为：`schemaVersion`、`generatedAtUtc`、`device`、`cameraInventory`、`logicalPhysicalMapping`、`capabilityTests`、`runtimeTests`、`errors`、`limitations`。
+
+---
+
+## 4. 本地验证
+
+环境：Linux x86_64 审计沙箱，OpenJDK 20（CI 为 Temurin 17，源码目标 Java 17），Android SDK 35（platform android-35、build-tools 35.0.0、platform-tools 37.0.3），Gradle 8.9 Wrapper。
+
+执行任务要求的完整命令（本地）：
+
+```bash
+./gradlew \
+  :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest \
+  :camera-probe:testDebugUnitTest :camera-probe:lintDebug :camera-probe:assembleDebug \
+  --continue --stacktrace --no-daemon
+```
+
+结果：**exit 0，BUILD SUCCESSFUL**（131 actionable tasks）。
+
+| 项目 | 结果 |
+|---|---|
+| `:app` 单元测试 | 1 条通过，0 失败 |
+| `:app` Lint | 0 errors, 3 warnings（本地依赖索引缓存；CI 为 28 warnings） |
+| `:camera-probe` 单元测试 | **25 条通过**（CapabilityMapper 10、JsonWriter 5、ProbeMarkdown 4、ProbeReportSerialization 6），0 失败 / 0 跳过 / 0 错误 |
+| `:camera-probe` Lint | 本地 `No issues found`（CI 为 0 errors, 1 warning，见第 5 节） |
+| 本地 APK | `app-debug.apk` 24,193,230 字节；`camera-probe-debug.apk` 24,828,278 字节（SHA-256 `18ead0be133077b965becd05779abbf18f8c25d946d95d89fd128032ac1c4f18`） |
+| `:app` 源码变更 | 0 文件（`git diff --name-only -- app/` 为空） |
+| `connectedDebugAndroidTest` | **未执行**（无真机、无 `/dev/kvm` 模拟器） |
+
+本地 APK 校验（`aapt2`）：包名 `com.lingmou.aicamera.probe`，versionCode 1 / versionName 0.1.0，minSdk 30，targetSdk 35，应用名“灵眸相机能力诊断”，权限仅 `CAMERA`（无 `INTERNET`）。
+
+---
+
+## 5. CI 验证与 Artifact
+
+功能提交 `8338e4324daf23cff65bbb2638e68798d8b8bbf5` 的 push 运行：
+
+| 工作流 | 运行编号 | 结果 | 时间（UTC） |
+|---|---|---|---|
+| Android CI | `52904086629` | **success**（步骤 6/7/8/9/10 均 success） | 2026-12-31 04:50:00 – 04:52:01 |
+| Secret Scan | `52904086716` | **success** | 2026-12-31 04:50 前后 |
+
+Android CI 运行页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52904086629
+
+Artifact（run `52904086629`，均保留至 2027-01-14 04:51 UTC，14 天）：
+
+| Artifact | ID | 压缩包大小 | 内容 |
+|---|---|---|---|
+| `lingmou-camera-probe-debug-apk` | `18303229949` | 8,500,450 字节 | `camera-probe-debug.apk`（24,488,114 字节） |
+| `camera-probe-test-lint-reports` | `18303484551` | 35,233 字节 | 单元测试 XML/HTML、Lint HTML/TXT |
+| `lingmou-debug-apks` | `18305260392` | 9,214,381 字节 | 正式 APP `app-debug.apk`（24,193,230 字节）、`app-debug-androidTest.apk`（2,134,084 字节） |
+| `test-lint-reports` | `18303499802` | 30,199 字节 | 正式 APP 单元测试与 Lint 报告 |
+
+**诊断 APK 最终实测**（从 Artifact `18303229949` 解压）：
+
+| 文件 | 大小（字节） | SHA-256 |
+|---|---|---|
+| `camera-probe-debug.apk` | 24,488,114 | `8c2063a318d37f473b7ddcac22e58a9ddb29e467872c0c93a2b8d5a22c0a5f7e` |
+
+Artifact 压缩包 SHA-256：`lingmou-camera-probe-debug-apk` zip = `26a4aa26c847297326a6a97097cb53581e12ae4e60f1311ba02abe67eff95b50`；`camera-probe-test-lint-reports` zip = `0bf266d2ced8108e91c76ab0b78c9a2286a522b3fa9ec864a112a61803c28e03`。
+
+**下载入口**：
+
+- 页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52904086629 （底部 Artifacts）；
+- 命令行：`gh run download 52904086629 -n lingmou-camera-probe-debug-apk`；报告：`gh run download 52904086629 -n camera-probe-test-lint-reports`；
+- API：`GET https://api.github.com/repos/giangnam728828-rgb/lingmou-ai-camera/actions/artifacts/18303229949/zip`（需认证）。
+
+**CI 测试结果（从 Artifact 核对）**：
+
+- 诊断模块单元测试：25 条通过（10+5+4+6），0 失败 / 0 跳过 / 0 错误；
+- 诊断模块 Lint：`0 errors, 1 warnings`（`OldTargetApi`：`camera-probe/build.gradle.kts:14` targetSdk 35 非最新；按任务不得升级 targetSdk，记录为非阻塞）；
+- 正式 APP 单元测试：1 条通过；Lint：`0 errors, 28 warnings`（依赖版本更新提示 + OldTargetApi，与 P1 基线一致）；
+- APK 校验（CI 产物）：包名 `com.lingmou.aicamera.probe`、versionCode 1 / 0.1.0、minSdk 30 / targetSdk 35、应用名“灵眸相机能力诊断”、权限仅 `CAMERA`（`aapt2 dump permissions` 无 `INTERNET`）；
+- 正式 APP 原有 Artifact 与 Secret Scan 正常产出，未受破坏。
+
+> debug 签名每次 CI 运行自动生成 debug keystore，APK SHA-256 每次运行不同；上表哈希对应 run `52904086629`。同一代码的 APK 大小一致。
+
+---
+
+## 6. 真机未执行项目列表（必须保留为“未验证”）
+
+截至本报告，诊断 APK 仅在沙箱完成构建与静态/单元验证，**未在 vivo X300 Pro 或任何真实 Android 设备上安装运行**。以下项目均为“未验证”，需要在真机运行本工具后导出 JSON/Markdown 报告，再由主管 AI 审计：
+
+| 项目 | 状态 |
+|---|---|
+| vivo X300 Pro 完整 Camera ID 列表 | 未验证（未在真机扫描） |
+| 逻辑摄像头与物理摄像头映射、物理 ID 的 `openable` 真实值 | 未验证 |
+| 各摄像头焦距、传感器尺寸、像素阵列/有效阵列、变焦范围等真机返回值 | 未验证 |
+| 后置摄像头逐个预览 + JPEG 拍摄（成功/失败、尺寸、字节数） | 未验证 |
+| 前置摄像头预览 + JPEG 拍摄 | 未验证 |
+| AF 触发与实际 AF 状态 | 未验证 |
+| 手动 ISO / 快门（真实是否支持 MANUAL_SENSOR 及 CaptureResult 生效值） | 未验证 |
+| RAW / 单次 DNG 拍摄 | 未验证 |
+| HDR / Camera Extensions 公共声明（真机支持列表） | 未验证 |
+| 真机导出的 JSON / Markdown 报告 | 未验证 |
+| `connectedDebugAndroidTest` | 未执行（无真机/模拟器） |
+
+---
+
+## 7. 风险与已知限制
+
+| 风险/限制 | 说明 |
+|---|---|
+| 真机能力未知 | 未在 vivo X300 Pro 实测；所有真机能力结论必须以用户运行诊断工具后导出的报告为准，禁止以此报告推断“三摄可用/支持某参数” |
+| 厂商限制 | vivo 可能只暴露部分 Camera ID、限制物理摄像头独立打开、不开放 vendor tag/扩展；工具会记录失败原因与真实返回，不做绕过 |
+| 预览尺寸与画面比例 | 预览尺寸按支持尺寸选择，TextureView 未做等比变换，仅用于诊断，不代表正式取景体验 |
+| RAW 安全阈值 | RAW 测试仅在最小 RAW 尺寸 ≤32MP 时尝试，避免高像素传感器（如 2 亿像素）单次 RAW 导致 OOM；超过阈值记 `not_executed` 并记录原因 |
+| JPEG 测试尺寸上限 | 选择 ≤12MP 的最大 JPEG 尺寸以控制内存；完整支持的尺寸仍全部列在 `cameraInventory` |
+| debug 构建 | 诊断 APK 为 debug 签名，仅用于侧载诊断，不可作为正式发布包 |
+| APK 哈希不可跨 run 复现 | 每次 CI 运行自动生成 debug keystore |
+| Artifact 过期 | 保留 14 天，需长期留存请及时下载归档 |
+| CI 无真机测试 | CI 不执行 `connectedDebugAndroidTest`；单元测试仅覆盖纯 Kotlin 映射/序列化/Markdown，不验证 Camera2 真机行为 |
+| 手动曝光判定严格 | 仅当 CaptureResult 的 ISO 与曝光时间与请求值完全一致才记 success；实际设备可能量化/夹取，会如实记为 failed 并给出两者数值，不视为工具缺陷成功伪造 |
+| 扩展（Extensions）未实测 | HDR/夜景/人像扩展仅查询支持列表，未执行 Extension Session 拍摄 |
+| 权限拒绝/无相机 | 未授予 CAMERA 时界面禁用扫描与测试；`openCamera` 前有权限检查并捕获异常 |
+
+---
+
+## 8. 审计与合并状态
+
+- 代码与文档提交在 `feat/p2-x300-capability-probe`，PR 目标为 `main`；`main` 未被直接修改，PR 未合并。
+- 状态：**待主管 AI 审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
+- 只有取得真实 vivo X300 Pro 导出的诊断报告并经主管 AI 审计通过后，才允许进入 P3 Camera2 正式引擎开发。
