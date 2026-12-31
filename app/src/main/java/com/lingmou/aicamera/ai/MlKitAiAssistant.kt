@@ -1,17 +1,16 @@
 package com.lingmou.aicamera.ai
 
 import android.media.Image
-import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.label.ImageLabel
 import com.google.mlkit.vision.label.ImageLabeler
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import java.util.concurrent.TimeUnit
-
-class AiModelUnavailableException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 data class MlKitFrameRaw(
     val labels: List<RawLabel>,
@@ -21,10 +20,21 @@ data class MlKitFrameRaw(
     val sourceHeight: Int,
 )
 
+data class MlKitPreparedFrame(
+    val input: InputImage,
+    val lumaSource: LumaFrame,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+)
+
 /**
  * Bundled ML Kit adapter: image labeling (generic object/scene labels) and face detection only.
  * No face recognition/identity/emotion classification is used, no remote/Firebase model is used.
- * Every Image passed in is owned by the caller, which must close it after [analyze] returns.
+ *
+ * The image labeling Task and face detection Task are chained asynchronously on the SAME
+ * InputImage; the caller-owned media.Image is released by [AiFrameJob] only after the underlying
+ * final task actually succeeds, fails, or is canceled. A watchdog may invalidate the result but
+ * never closes an Image that ML Kit may still be reading.
  */
 class MlKitAiAssistant : AutoCloseable {
     private var labeler: ImageLabeler? = null
@@ -32,7 +42,7 @@ class MlKitAiAssistant : AutoCloseable {
     private var closed = false
 
     private fun ensureInitialized() {
-        if (closed) throw AiModelUnavailableException("AI analyzer already closed")
+        if (closed) throw AiModelInitException("AI analyzer already closed")
         if (labeler != null && faceDetector != null) return
         try {
             val labelerOptions = ImageLabelerOptions.Builder()
@@ -49,64 +59,27 @@ class MlKitAiAssistant : AutoCloseable {
             faceDetector = FaceDetection.getClient(faceOptions)
         } catch (t: Throwable) {
             close()
-            throw AiModelUnavailableException("ML Kit init failed: ${t.javaClass.simpleName}: ${t.message}", t)
+            throw AiModelInitException("ML Kit init failed: ${t.javaClass.simpleName}: ${t.message}", t)
         }
     }
 
     /**
-     * Runs bundled labeler + face detector on one YUV_420_888 Image. [rotationDegrees] is the
-     * clockwise rotation to upright source orientation (SENSOR_ORIENTATION for both facings).
+     * Builds InputImage with the correct clockwise rotation and extracts the small luma grid while
+     * the Image is still open. Failures here are frame-specific, not model failures.
      */
-    fun analyze(image: Image, rotationDegrees: Int): MlKitFrameRaw {
-        ensureInitialized()
+    fun prepareFrame(image: Image, rotationDegrees: Int): MlKitPreparedFrame {
         val input = try {
             InputImage.fromMediaImage(image, rotationDegrees)
         } catch (t: Throwable) {
-            throw AiModelUnavailableException("InputImage creation failed: ${t.message}", t)
+            throw AiFrameInputException("InputImage creation failed: ${t.message}", t)
         }
-        val labelerClient = labeler ?: throw AiModelUnavailableException("labeler unavailable")
-        val faceClient = faceDetector ?: throw AiModelUnavailableException("face detector unavailable")
-        val labels = try {
-            val result = Tasks.await(labelerClient.process(input), PROCESS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            result.map { RawLabel(it.text, it.confidence) }
-        } catch (t: Throwable) {
-            throw AiModelUnavailableException("Image labeling failed: ${t.javaClass.simpleName}: ${t.message}", t)
-        }
-        val faces = try {
-            val result = Tasks.await(faceClient.process(input), PROCESS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            result.mapNotNull { face ->
-                val box = face.boundingBox
-                if (box.width() <= 0 || box.height() <= 0) return@mapNotNull null
-                NormalizedRect(
-                    left = box.left.toFloat(),
-                    top = box.top.toFloat(),
-                    right = box.right.toFloat(),
-                    bottom = box.bottom.toFloat(),
-                )
-            }
-        } catch (t: Throwable) {
-            throw AiModelUnavailableException("Face detection failed: ${t.javaClass.simpleName}: ${t.message}", t)
-        }
-
         val swap = PreviewTransformCalculatorBridge.normalize(rotationDegrees) % 180 != 0
         val sourceW = if (swap) image.height else image.width
         val sourceH = if (swap) image.width else image.height
-        val facesNormalized = faces.mapNotNull { box ->
-            if (sourceW <= 0 || sourceH <= 0) return@mapNotNull null
-            val rect = NormalizedRect(
-                left = box.left / sourceW,
-                top = box.top / sourceH,
-                right = box.right / sourceW,
-                bottom = box.bottom / sourceH,
-            ).clamped()
-            rect.takeIf { it.isValid && it.width > 0.01f && it.height > 0.01f }
-        }
-
         val plane = image.planes[0]
-        val buffer = plane.buffer
         val luma = try {
             LumaExtractor.extractOriented(
-                buffer = buffer,
+                buffer = plane.buffer,
                 width = image.width,
                 height = image.height,
                 rowStride = plane.rowStride,
@@ -114,14 +87,123 @@ class MlKitAiAssistant : AutoCloseable {
                 sensorOrientation = rotationDegrees,
             )
         } catch (t: Throwable) {
-            throw AiModelUnavailableException("Luma extraction failed: ${t.javaClass.simpleName}: ${t.message}", t)
+            throw AiFrameInputException("Luma extraction failed: ${t.javaClass.simpleName}: ${t.message}", t)
         }
-        return MlKitFrameRaw(
-            labels = labels,
-            facesSource = facesNormalized,
-            lumaSource = luma,
-            sourceWidth = sourceW,
-            sourceHeight = sourceH,
+        return MlKitPreparedFrame(input, luma, sourceW, sourceH)
+    }
+
+    private fun mapLabels(result: List<ImageLabel>): List<RawLabel> =
+        result.map { RawLabel(it.text, it.confidence) }
+
+    private fun mapFaces(result: List<Face>, sourceWidth: Int, sourceHeight: Int): List<NormalizedRect> =
+        result.mapNotNull { face ->
+            val box = face.boundingBox
+            if (box.width() <= 0 || box.height() <= 0) return@mapNotNull null
+            if (sourceWidth <= 0 || sourceHeight <= 0) return@mapNotNull null
+            val rect = NormalizedRect(
+                left = box.left.toFloat() / sourceWidth,
+                top = box.top.toFloat() / sourceHeight,
+                right = box.right.toFloat() / sourceWidth,
+                bottom = box.bottom.toFloat() / sourceHeight,
+            ).clamped()
+            rect.takeIf { it.isValid && it.width > 0.01f && it.height > 0.01f }
+        }
+
+    /**
+     * Starts the async label -> face chain. The supplied [job] owns exactly-once release of the
+     * media.Image and its FramePermit; callbacks are invoked after release.
+     */
+    fun analyzeAsync(
+        job: AiFrameJob,
+        image: Image,
+        rotationDegrees: Int,
+        chainRunner: AiTaskChainRunner,
+        onCompleted: (result: MlKitFrameRaw, expired: Boolean) -> Unit,
+        onFailure: (failure: Throwable, expired: Boolean) -> Unit,
+        onWatchdogExpired: (() -> Unit)? = null,
+    ) {
+        val prepared = try {
+            ensureInitialized()
+            prepareFrame(image, rotationDegrees)
+        } catch (t: Throwable) {
+            val classified = when (t) {
+                is AiModelInitException -> t
+                is AiFrameInputException -> t
+                else -> AiFrameInputException("AI frame preparation failed", t)
+            }
+            job.finish(success = false, error = classified, expired = false)
+            onFailure(classified, false)
+            return
+        }
+        val labelerClient = labeler ?: run {
+            val error = AiModelInitException("labeler unavailable")
+            job.finish(success = false, error = error, expired = false)
+            onFailure(error, false)
+            return
+        }
+        val faceClient = faceDetector ?: run {
+            val error = AiModelInitException("face detector unavailable")
+            job.finish(success = false, error = error, expired = false)
+            onFailure(error, false)
+            return
+        }
+
+        var labels: List<RawLabel> = emptyList()
+        var facesSource: List<NormalizedRect> = emptyList()
+        val stages: List<() -> Task<out Any?>> = listOf(
+            {
+                try {
+                    labelerClient.process(prepared.input)
+                } catch (t: Throwable) {
+                    throw AiFrameInferenceException("labeling", "Image labeling start failed", t)
+                }
+            },
+            {
+                try {
+                    faceClient.process(prepared.input)
+                } catch (t: Throwable) {
+                    throw AiFrameInferenceException("face-detection", "Face detection start failed", t)
+                }
+            },
+        )
+        chainRunner.run(
+            job = job,
+            stages = stages,
+            onStageResult = { index, result ->
+                if (index == 0 && result is List<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    labels = mapLabels(result as List<ImageLabel>)
+                }
+                if (index == 1 && result is List<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    facesSource = mapFaces(result as List<Face>, prepared.sourceWidth, prepared.sourceHeight)
+                }
+            },
+            onCompleted = { expired ->
+                onCompleted(
+                    MlKitFrameRaw(
+                        labels = labels,
+                        facesSource = facesSource,
+                        lumaSource = prepared.lumaSource,
+                        sourceWidth = prepared.sourceWidth,
+                        sourceHeight = prepared.sourceHeight,
+                    ),
+                    expired,
+                )
+            },
+            onStageFailed = { stage, error, expired ->
+                val classified = when (error) {
+                    is AiFrameInferenceException -> error
+                    is AiTaskCanceledException -> error
+                    else -> AiFrameInferenceException(
+                        stage = if (stage == 0) "labeling" else "face-detection",
+                        message = "${error.javaClass.simpleName}: ${error.message}",
+                        cause = error,
+                    )
+                }
+                onFailure(classified, expired)
+            },
+            onWatchdogExpired = onWatchdogExpired,
         )
     }
 
@@ -140,7 +222,7 @@ class MlKitAiAssistant : AutoCloseable {
     }
 
     companion object {
-        private const val PROCESS_TIMEOUT_MS = 4_000L
+        const val WATCHDOG_TIMEOUT_MS = 4_000L
     }
 }
 
