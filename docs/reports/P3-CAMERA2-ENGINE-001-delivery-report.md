@@ -938,3 +938,43 @@ CI 产物（PR run `52932135414`）：
 - P3-Core（Camera2 基础引擎与相机页面）：代码、JVM 单元测试、Lint、Debug/AndroidTest APK 构建与 CI 已完成；**真机验收未执行（not_tested）**。
 - P3-MultiCamera（物理路由）：诊断实现已完成；**物理 ID 2/3/4 均未验证（not_tested）**。
 - 本报告不宣称 P3 通过最终验收；最终状态由主管 AI 独立审计与用户真机验证结果确定。
+
+---
+
+## 13. P3-DEVICE-FIX-005｜vivo X300 Pro 前摄上下颠倒专项修复
+
+### 13.1 根因（AOSP 代码证据）
+
+- AOSP `CameraUtils.cpp::getRotationTransform`：前摄按 `SENSOR_ORIENTATION` 使用 `FLIP_H ^ ROT_*`，注释明确 `Flips are applied before rotates`；`GLConsumerUtils.cpp::computeTransformMatrix` 按 `FLIP_H/FLIP_V → ROT_90 → GL FlipV` 合成 `SurfaceTexture` 矩阵。
+- 展开结果：前后摄均按 `SENSOR_ORIENTATION` **顺时针**旋转；前摄等价于“顺时针旋转后在自然方向水平镜像一次”。前摄 buffer→source：0 `(W−x,y)`、90 `(y,x)`、180 `(x,H−y)`、270 `(H−y,W−x)`。
+- FIX-003/004 的 `expected()` 将前摄写成 `rotationDegrees = -sensor` 再镜像，即“逆时针旋转后镜像”。在 sensor 90/270 时与平台 AOSP 结果恰好相差 **180°**（270 时平台 `(H−y,W−x)` vs 应用期望 `(y,x)`），导致 FIX-004 读取实测矩阵后仍把平台正确画面强行纠正到错误目标，真机表现前摄上下颠倒；后摄无镜像、公式未变，因此正常。
+
+### 13.2 修复
+
+- `PlatformTextureTransform.expected()`：前后摄统一 `rotationDegrees = sensor`；前摄仍 `rotation.compose(mirrorAfter)` 实现自然方向单次镜像（等价 AOSP buffer 空间先翻转后旋转）。
+- `PreviewTransformCalculator.relativeRotationDegrees()`：统一 `sensor − display`。
+- 触摸对焦共用 `bufferToView` 逆变换，自动与修复后画面对齐；未改 `JPEG_ORIENTATION`；无 CameraX/隐藏 API；无无条件 180° 旋转掩盖。
+- 修改文件：`PlatformTextureTransform.kt`、`PreviewTransform.kt`、`PreviewTransformTest.kt`、`PreviewTransformInstrumentedTest.kt`、`README.md`。
+- 代码提交：`10180cd3545c1f3ca73425cf6c309bbba33cbd3f`。
+
+### 13.3 测试与 CI
+
+- `PreviewTransformTest` 21 条（新增：AOSP 8 矩阵解析、`expected` 对照、前摄 8 种平台矩阵变体不变量、前摄 4 显示方向四角与触摸、前摄/后摄 sensor 90 区分、后摄回归）。全量 JVM **83/83 通过**；AndroidTest 仅编译通过（3 条仪器测试未执行）。
+- 本地 Gradle（`testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest`）：`BUILD SUCCESSFUL`，80 tasks；Lint `0 errors, 3 warnings`；`git diff --check` 通过。
+- CI（提交 `10180cd`）：Android CI PR `52935907065` success / push `52935899182` success；Secret Scan PR `52935907126` success / push `52935899161` success。CI Lint `0 errors, 28 warnings`，CI 单测 83/83。
+
+### 13.4 新 APK
+
+| Artifact | ID | 大小 | 到期（UTC） |
+|---|---|---|---|
+| `lingmou-debug-apks` | `18317781406` | 9,399,675 字节 | 2027-01-14 09:03:11 |
+| `test-lint-reports` | `18316064760` | 56,581 字节 | 2027-01-14 09:03:14 |
+
+- `app-debug.apk`：**24,603,004 字节**，SHA-256 **`76c865cbb779b1011ac1194b43bc051e0975501974a13539314a35a42f1ecf52`**
+- `app-debug-androidTest.apk`：2,170,432 字节，SHA-256 `0eb82b09984fd069434d68a501ba26188970d09f111390814ed087993d621156`
+- zip SHA-256：`lingmou-debug-apks` = `222aa48f87a930bcd3e407e40eb942b48a1173cf3f1721ac1a486d74eff17a4c`；`test-lint-reports` = `9e37c0fc0105646994bb3ce3dbf3763e4a965a233c5e7b6796e7a6e481c9e26c`
+- 下载：`gh run download 52935907065 -n lingmou-debug-apks`；`aapt2` 权限仅 `CAMERA`。
+
+### 13.5 真机状态
+
+**未连接 vivo X300 Pro，FIX-005 全部项目 `NOT_TESTED`**，无截图/日志；不得宣称真机通过。需安装当前 APK 实测前摄方向/镜像/触摸对焦、后摄回归与切换，并由主管 AI 独立审计。PR #3 保持 **OPEN、未合并**；未修改 `main`、P2/PR #2。
