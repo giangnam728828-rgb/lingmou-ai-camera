@@ -243,7 +243,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun testPhysicalRoute(physicalCameraId: String) {
-        _uiState.update { it.copy(physicalRouteTesting = true, message = "正在测试物理摄像头 ID $physicalCameraId…") }
+        _uiState.update { it.copy(physicalRouteTesting = true) }
         engine.testPhysicalRoute(physicalCameraId)
     }
 

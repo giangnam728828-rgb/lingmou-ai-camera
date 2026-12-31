@@ -452,10 +452,7 @@ class Camera2Engine(
     }
 
     override fun testPhysicalRoute(physicalCameraId: String) = runOnCamera {
-        if (physicalRouteRunning) {
-            postMessage("物理摄像头路由测试正在进行")
-            return@runOnCamera
-        }
+        if (physicalRouteRunning) return@runOnCamera
         val caps = capabilities
         if (caps == null || !caps.logicalMultiCamera || !caps.physicalCameraIds.contains(physicalCameraId)) {
             val result = PhysicalRouteResult(
@@ -469,10 +466,7 @@ class Camera2Engine(
             updateRouteResult(result)
             return@runOnCamera
         }
-        if (machine.state != CameraState.PREVIEWING) {
-            postMessage("请等待预览正常后再测试物理摄像头")
-            return@runOnCamera
-        }
+        if (machine.state != CameraState.PREVIEWING) return@runOnCamera
         val surface = previewSurface
         val jpeg = jpegSize
         val logicalId = currentCameraId
@@ -1106,9 +1100,6 @@ class Camera2Engine(
         routeResults[result.physicalCameraId] = result
         writeRouteReport()
         notifyPhysicalRoute(result)
-        if (result.status != PhysicalRouteStatus.NOT_TESTED) {
-            postMessage(result.summary())
-        }
     }
 
     private fun completePhysicalRouteTest(result: PhysicalRouteResult) {

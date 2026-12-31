@@ -67,8 +67,6 @@ import com.lingmou.aicamera.R
 import com.lingmou.aicamera.camera.CameraState
 import com.lingmou.aicamera.camera.FocusUiState
 import com.lingmou.aicamera.camera.LensFacing
-import com.lingmou.aicamera.camera.PhysicalRouteResult
-import com.lingmou.aicamera.camera.PhysicalRouteStatus
 
 @Composable
 fun CameraScreen(viewModel: CameraViewModel) {
@@ -90,38 +88,50 @@ fun CameraScreen(viewModel: CameraViewModel) {
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         viewModel.onHostPause()
     }
-    var debugExpanded by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val displayRotationDegrees = rememberDisplayRotationDegrees()
     LaunchedEffect(displayRotationDegrees) {
         viewModel.onDisplayRotationChanged(displayRotationDegrees)
     }
 
-    CameraScreenContent(
-        state = state,
-        isPortrait = isPortrait,
-        displayRotationDegrees = displayRotationDegrees,
-        onRequestPermission = {
-            if (hasPermission()) {
-                viewModel.onPermissionResult(true)
-            } else {
-                permissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-        },
-        onOpenSettings = { openAppSettings(context) },
-        onSurfaceAvailable = viewModel::onPreviewSurfaceAvailable,
-        onSurfaceDestroyed = viewModel::onPreviewSurfaceDestroyed,
-        onPreviewViewportChanged = viewModel::onPreviewViewportChanged,
-        onTapPreview = viewModel::focusAt,
-        onShutter = viewModel::takePhoto,
-        onSwitchCamera = viewModel::switchCamera,
-        onZoomChange = viewModel::setZoomRatio,
-        onEvChange = viewModel::setExposureCompensation,
-        onRetry = viewModel::retry,
-        onToggleDebug = { debugExpanded = !debugExpanded },
-        debugExpanded = debugExpanded,
-        onTestPhysicalRoute = viewModel::testPhysicalRoute,
-    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        CameraScreenContent(
+            state = state,
+            isPortrait = isPortrait,
+            displayRotationDegrees = displayRotationDegrees,
+            onRequestPermission = {
+                if (hasPermission()) {
+                    viewModel.onPermissionResult(true)
+                } else {
+                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            },
+            onOpenSettings = { openAppSettings(context) },
+            onSurfaceAvailable = viewModel::onPreviewSurfaceAvailable,
+            onSurfaceDestroyed = viewModel::onPreviewSurfaceDestroyed,
+            onPreviewViewportChanged = viewModel::onPreviewViewportChanged,
+            onTapPreview = viewModel::focusAt,
+            onShutter = viewModel::takePhoto,
+            onSwitchCamera = viewModel::switchCamera,
+            onZoomChange = viewModel::setZoomRatio,
+            onEvChange = viewModel::setExposureCompensation,
+            onRetry = viewModel::retry,
+            onOpenDiagnostics = {
+                if (state.hasPermission && state.state != CameraState.NO_PERMISSION) {
+                    showDiagnostics = true
+                }
+            },
+        )
+        if (showDiagnostics) {
+            CameraDiagnosticsScreen(
+                state = state,
+                onBack = { showDiagnostics = false },
+                onTestPhysicalRoute = viewModel::testPhysicalRoute,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
 }
 
 private fun openAppSettings(context: Context) {
@@ -151,9 +161,7 @@ fun CameraScreenContent(
     onZoomChange: (Float) -> Unit = {},
     onEvChange: (Int) -> Unit = {},
     onRetry: () -> Unit = {},
-    onToggleDebug: () -> Unit = {},
-    debugExpanded: Boolean = false,
-    onTestPhysicalRoute: (String) -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     if (!state.hasPermission || state.state == CameraState.NO_PERMISSION) {
         PermissionScreen(
@@ -174,9 +182,7 @@ fun CameraScreenContent(
             onZoomChange = onZoomChange,
             onEvChange = onEvChange,
             onRetry = onRetry,
-            onToggleDebug = onToggleDebug,
-            debugExpanded = debugExpanded,
-            onTestPhysicalRoute = onTestPhysicalRoute,
+            onOpenDiagnostics = onOpenDiagnostics,
         )
     }
 }
@@ -241,9 +247,7 @@ private fun CameraCaptureScreen(
     onZoomChange: (Float) -> Unit,
     onEvChange: (Int) -> Unit,
     onRetry: () -> Unit,
-    onToggleDebug: () -> Unit,
-    debugExpanded: Boolean,
-    onTestPhysicalRoute: (String) -> Unit,
+    onOpenDiagnostics: () -> Unit,
 ) {
     // Keep TextureView attached during startup/opening/switch/recovery so the camera gets a real
     // preview surface; only remove it in ERROR (where the error card/recovery flow takes over).
@@ -348,7 +352,15 @@ private fun CameraCaptureScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .testTag("app-title")
+                    .pointerInput(Unit) {
+                        // Development diagnostics stay out of the normal shooting UI; a long-press
+                        // on the app title opens the isolated diagnostics screen.
+                        detectTapGestures(onLongPress = { onOpenDiagnostics() })
+                    },
+            ) {
                 Text(
                     text = "灵眸相机",
                     color = Color.White,
@@ -357,25 +369,12 @@ private fun CameraCaptureScreen(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FaceLabelBadge(state.lensFacing)
-                    state.cameraId?.let { id ->
-                        Text(
-                            text = " · ID $id",
-                            color = Color.White.copy(alpha = 0.75f),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
                 }
                 Text(
                     text = "AI 分析将在后续阶段接入",
                     color = Color.White.copy(alpha = 0.65f),
                     style = MaterialTheme.typography.labelSmall,
                 )
-            }
-            TextButton(
-                onClick = onToggleDebug,
-                modifier = Modifier.testTag("debug-toggle"),
-            ) {
-                Text("诊断", color = Color.White)
             }
         }
 
@@ -430,12 +429,6 @@ private fun CameraCaptureScreen(
                 message = state.lastCaptureMessage,
                 lastSuccess = state.lastCaptureSuccess,
             )
-            if (debugExpanded) {
-                PhysicalRoutePanel(
-                    state = state,
-                    onTestPhysicalRoute = onTestPhysicalRoute,
-                )
-            }
             if (state.evEnabled) {
                 EvControl(
                     index = state.evIndex,
@@ -477,82 +470,6 @@ private fun CameraCaptureScreen(
 }
 
 @Composable
-private fun PhysicalRoutePanel(
-    state: CameraUiState,
-    onTestPhysicalRoute: (String) -> Unit,
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 210.dp)
-            .testTag("physical-route-panel"),
-        colors = CardDefaults.cardColors(containerColor = Color(0xCC1E1E1E)),
-        shape = RoundedCornerShape(10.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = "后摄物理 ID 路由诊断（需真机验证）",
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (state.physicalCameraIds.isEmpty()) {
-                Text(
-                    text = "当前逻辑摄像头未公布物理摄像头 ID",
-                    color = Color.White.copy(alpha = 0.75f),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("no-physical-cameras"),
-                )
-            } else {
-                state.physicalCameraIds.forEach { id ->
-                    val result = state.physicalRouteResults[id] ?: PhysicalRouteResult(physicalCameraId = id)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = physicalRouteText(result),
-                            color = routeColor(result.status),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("physical-route-result-$id"),
-                        )
-                        TextButton(
-                            onClick = { onTestPhysicalRoute(id) },
-                            enabled = !state.physicalRouteTesting && state.canCapture,
-                            modifier = Modifier.testTag("physical-route-test-$id"),
-                        ) {
-                            Text("测试", color = Color.White)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fun physicalRouteText(result: PhysicalRouteResult): String = buildString {
-    append("ID ").append(result.physicalCameraId).append("：").append(result.status.wireName)
-    if (result.sessionConfigured) append(" · session")
-    if (result.previewFrameObserved) append(" · preview")
-    if (result.jpegCaptured) append(" · jpeg")
-    if (result.jpegSaved) append(" · saved")
-    if (result.physicalResultPresent) append(" · physicalResult")
-    result.jpegWidth?.let { w ->
-        result.jpegHeight?.let { h -> append(" · ${w}x$h") }
-    }
-    result.error?.let { append(" · ").append(it) }
-}
-
-@Composable
 private fun rememberDisplayRotationDegrees(): Int {
     val context = LocalContext.current
     fun read(): Int = try {
@@ -581,11 +498,4 @@ private fun rememberDisplayRotationDegrees(): Int {
         onDispose { dm?.unregisterDisplayListener(listener) }
     }
     return degrees
-}
-
-private fun routeColor(status: PhysicalRouteStatus): Color = when (status) {
-    PhysicalRouteStatus.SUCCESS -> Color(0xFFB9F6CA)
-    PhysicalRouteStatus.FAILED -> Color(0xFFFF8A80)
-    PhysicalRouteStatus.UNSUPPORTED -> Color(0xFFFFD180)
-    PhysicalRouteStatus.NOT_TESTED -> Color.White.copy(alpha = 0.75f)
 }

@@ -23,11 +23,14 @@
 - TextureView 实时预览 + ImageReader JPEG 拍照；MediaStore pending 写入 `DCIM/Lingmou`
 - JPEG 方向计算、拍照中防重复、失败恢复预览
 - 连续 AF、单次 AF Trigger、AF 帧边界判定、CaptureFailure 权威优先、超时恢复
+- 预览变换：平台按 `SENSOR_ORIENTATION` 对齐自然方向后，应用按 Display Rotation 旋转、
+  前摄水平镜像并以统一矩阵做等比 Center Crop；TextureView 与触摸对焦共用同一逆变换
 - 触摸对焦：Compose/预览坐标 → sensor active array，提交 AF/AE 区域（不支持时降级普通 AF）
 - 变焦：优先 `CONTROL_ZOOM_RATIO`，回退 `SCALER_CROP_REGION` 并校验边界
 - 曝光补偿：运行时读取范围与步进
 - 物理摄像头路由诊断：逻辑相机 + `OutputConfiguration.setPhysicalCameraId`，
-  逐项记录 Session / 预览帧 / JPEG / 物理 CaptureResult，输出 JSON 报告
+  逐项记录 Session / 预览帧 / JPEG / 物理 CaptureResult，输出 JSON 报告；
+  诊断权限与面板已移出普通拍摄界面，**长按拍摄界面左上角“灵眸相机”标题**进入独立诊断页
 - 生命周期：权限拒绝与设置恢复、前后台、旋转/锁屏、切换、占用/断连/错误重试
 
 ### 主要代码

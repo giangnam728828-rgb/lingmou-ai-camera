@@ -9,16 +9,17 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import com.lingmou.aicamera.camera.CameraState
 import com.lingmou.aicamera.camera.FocusUiState
 import com.lingmou.aicamera.camera.LensFacing
 import com.lingmou.aicamera.camera.PhysicalRouteResult
 import com.lingmou.aicamera.camera.PhysicalRouteStatus
 import com.lingmou.aicamera.camera.SizeI
+import com.lingmou.aicamera.ui.camera.CameraDiagnosticsScreen
 import com.lingmou.aicamera.ui.camera.CameraScreenContent
 import com.lingmou.aicamera.ui.camera.CameraUiState
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -62,10 +63,24 @@ class CameraUiTest {
     }
 
     @Test
-    fun previewingStateShowsPreviewAndCameraControls() {
+    fun previewingStateShowsPreviewAndCameraControlsWithoutDiagnostics() {
         composeRule.setContent {
             CameraScreenContent(
-                state = previewingState(),
+                state = previewingState().copy(
+                    physicalCameraIds = listOf("2", "3", "4"),
+                    physicalRouteResults = mapOf(
+                        "2" to PhysicalRouteResult(
+                            physicalCameraId = "2",
+                            status = PhysicalRouteStatus.SUCCESS,
+                            attempted = true,
+                            sessionConfigured = true,
+                            previewFrameObserved = true,
+                            jpegCaptured = true,
+                            jpegSaved = true,
+                            physicalResultPresent = true,
+                        ),
+                    ),
+                ),
                 isPortrait = true,
             )
         }
@@ -78,6 +93,14 @@ class CameraUiTest {
         composeRule.onNodeWithTag("ev-slider").assertIsDisplayed()
         composeRule.onNodeWithText("AI 分析将在后续阶段接入").assertIsDisplayed()
         composeRule.onNodeWithText("后摄").assertIsDisplayed()
+        // F-04: no diagnostics controls/panel/raw fields in the normal shooting UI.
+        composeRule.onNodeWithTag("physical-route-panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("physical-route-test-2").assertDoesNotExist()
+        composeRule.onNodeWithText("诊断").assertDoesNotExist()
+        composeRule.onNodeWithText("开发者诊断").assertDoesNotExist()
+        composeRule.onNodeWithText("ID 0", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("physicalResult", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("session", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -173,11 +196,31 @@ class CameraUiTest {
         }
         composeRule.onNodeWithTag("capturing-indicator").assertIsDisplayed()
         composeRule.onNodeWithTag("capture-message").assertIsDisplayed()
+        composeRule.onNodeWithTag("focus-indicator").assertIsDisplayed()
     }
 
     @Test
-    fun physicalRoutePanelShowsDeclaredIdsAndInvokesTest() {
+    fun longPressOnAppTitleOpensIsolatedDiagnosticsEntry() {
+        var opened = 0
+        composeRule.setContent {
+            CameraScreenContent(
+                state = previewingState(),
+                onOpenDiagnostics = { opened++ },
+            )
+        }
+        composeRule.onNodeWithTag("app-title").performTouchInput {
+            down(center)
+            advanceEventTime(700L)
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun diagnosticsScreenDisplaysRouteDetailsAndRunsTests() {
         var testedId: String? = null
+        var backCount = 0
         val state = previewingState().copy(
             physicalCameraIds = listOf("2", "3", "4"),
             physicalRouteResults = mapOf(
@@ -207,17 +250,38 @@ class CameraUiTest {
             ),
         )
         composeRule.setContent {
-            CameraScreenContent(
+            CameraDiagnosticsScreen(
                 state = state,
-                debugExpanded = true,
+                onBack = { backCount++ },
                 onTestPhysicalRoute = { testedId = it },
             )
         }
+        composeRule.onNodeWithTag("diagnostics-screen").assertIsDisplayed()
         composeRule.onNodeWithTag("physical-route-panel").assertIsDisplayed()
         composeRule.onNodeWithTag("physical-route-result-2").assertIsDisplayed()
         composeRule.onNodeWithTag("physical-route-result-3").assertIsDisplayed()
         composeRule.onNodeWithTag("physical-route-result-4").assertIsDisplayed()
+        composeRule.onNodeWithText("physicalResult", substring = true).assertExists()
         composeRule.onNodeWithTag("physical-route-test-3").performClick()
-        assertTrue(testedId == "3")
+        assertEquals("3", testedId)
+        composeRule.onNodeWithTag("diagnostics-back-button").performClick()
+        assertEquals(1, backCount)
+    }
+
+    @Test
+    fun diagnosticsScreenEmptyStateAndTestingIndicator() {
+        val state = previewingState().copy(
+            physicalRouteTesting = true,
+            physicalCameraIds = emptyList(),
+        )
+        composeRule.setContent {
+            CameraDiagnosticsScreen(
+                state = state,
+                onBack = {},
+                onTestPhysicalRoute = {},
+            )
+        }
+        composeRule.onNodeWithTag("physical-route-testing").assertIsDisplayed()
+        composeRule.onNodeWithTag("no-physical-cameras").assertIsDisplayed()
     }
 }
