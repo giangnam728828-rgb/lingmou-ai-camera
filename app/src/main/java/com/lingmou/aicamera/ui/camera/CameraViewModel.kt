@@ -12,6 +12,7 @@ import com.lingmou.aicamera.camera.CameraState
 import com.lingmou.aicamera.camera.CaptureOutcome
 import com.lingmou.aicamera.camera.FocusUiState
 import com.lingmou.aicamera.camera.LensFacing
+import com.lingmou.aicamera.camera.PlatformTextureTransform
 import com.lingmou.aicamera.camera.PhysicalRouteResult
 import com.lingmou.aicamera.camera.PreviewTransformCalculator
 import com.lingmou.aicamera.camera.SizeI
@@ -201,6 +202,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPreviewViewportChanged(width: Int, height: Int) {
         engine.updatePreviewViewport(width, height)
+    }
+
+    fun onPlatformTransformChanged(transform: PlatformTextureTransform?) {
+        engine.updatePlatformTextureTransform(transform)
     }
 
     fun onDisplayRotationChanged(degrees: Int) {

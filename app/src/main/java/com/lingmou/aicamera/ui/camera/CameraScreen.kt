@@ -67,6 +67,7 @@ import com.lingmou.aicamera.R
 import com.lingmou.aicamera.camera.CameraState
 import com.lingmou.aicamera.camera.FocusUiState
 import com.lingmou.aicamera.camera.LensFacing
+import com.lingmou.aicamera.camera.PlatformTextureTransform
 
 @Composable
 fun CameraScreen(viewModel: CameraViewModel) {
@@ -111,6 +112,7 @@ fun CameraScreen(viewModel: CameraViewModel) {
             onSurfaceAvailable = viewModel::onPreviewSurfaceAvailable,
             onSurfaceDestroyed = viewModel::onPreviewSurfaceDestroyed,
             onPreviewViewportChanged = viewModel::onPreviewViewportChanged,
+            onPlatformTransformChanged = viewModel::onPlatformTransformChanged,
             onTapPreview = viewModel::focusAt,
             onShutter = viewModel::takePhoto,
             onSwitchCamera = viewModel::switchCamera,
@@ -155,6 +157,7 @@ fun CameraScreenContent(
     onSurfaceAvailable: (SurfaceTexture) -> Unit = {},
     onSurfaceDestroyed: () -> Unit = {},
     onPreviewViewportChanged: (Int, Int) -> Unit = { _, _ -> },
+    onPlatformTransformChanged: (PlatformTextureTransform?) -> Unit = {},
     onTapPreview: (Float, Float) -> Unit = { _, _ -> },
     onShutter: () -> Unit = {},
     onSwitchCamera: () -> Unit = {},
@@ -176,6 +179,7 @@ fun CameraScreenContent(
             onSurfaceAvailable = onSurfaceAvailable,
             onSurfaceDestroyed = onSurfaceDestroyed,
             onPreviewViewportChanged = onPreviewViewportChanged,
+            onPlatformTransformChanged = onPlatformTransformChanged,
             onTapPreview = onTapPreview,
             onShutter = onShutter,
             onSwitchCamera = onSwitchCamera,
@@ -241,6 +245,7 @@ private fun CameraCaptureScreen(
     onSurfaceAvailable: (SurfaceTexture) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onPreviewViewportChanged: (Int, Int) -> Unit,
+    onPlatformTransformChanged: (PlatformTextureTransform?) -> Unit,
     onTapPreview: (Float, Float) -> Unit,
     onShutter: () -> Unit,
     onSwitchCamera: () -> Unit,
@@ -286,6 +291,7 @@ private fun CameraCaptureScreen(
                     onSurfaceAvailable = onSurfaceAvailable,
                     onSurfaceDestroyed = onSurfaceDestroyed,
                     onViewportSizeChanged = onPreviewViewportChanged,
+                    onPlatformTransformChanged = onPlatformTransformChanged,
                 )
                 if (state.state != CameraState.PREVIEWING && state.state != CameraState.CAPTURING) {
                     Box(

@@ -119,24 +119,43 @@ data class SensorPoint(val x: Int, val y: Int)
 
 object TouchFocusMapper {
     /**
+     * Clamps [cropRegion] (for example CaptureResult.SCALER_CROP_REGION under digital zoom) to the
+     * active array. Falls back to [activeArray] when absent or invalid.
+     */
+    fun clampCropRegion(cropRegion: SensorRect?, activeArray: SensorRect): SensorRect {
+        if (!activeArray.isValid) return activeArray
+        if (cropRegion == null || !cropRegion.isValid) return activeArray
+        val left = cropRegion.left.coerceIn(activeArray.left, activeArray.right - 1)
+        val top = cropRegion.top.coerceIn(activeArray.top, activeArray.bottom - 1)
+        val right = cropRegion.right.coerceIn(left + 1, activeArray.right)
+        val bottom = cropRegion.bottom.coerceIn(top + 1, activeArray.bottom)
+        val clamped = SensorRect(left, top, right, bottom)
+        return if (clamped.isValid) clamped else activeArray
+    }
+
+    /**
      * Maps a raw buffer pixel (sensor orientation, already un-rotated/un-mirrored by the shared
-     * PreviewTransform inverse) to sensor active-array pixel coordinates.
+     * PreviewTransform inverse) to sensor pixel coordinates. The buffer shows the current capture
+     * crop: when [cropRegion] is provided (non full-array SCALER_CROP_REGION under zoom), normalized
+     * buffer coordinates map into that crop instead of assuming the full active array.
      */
     fun bufferPointToSensor(
         point: Point2D,
         bufferWidth: Int,
         bufferHeight: Int,
         activeArray: SensorRect,
+        cropRegion: SensorRect? = null,
     ): SensorPoint? {
         if (bufferWidth <= 0 || bufferHeight <= 0 || !activeArray.isValid) return null
         if (!point.x.isFinite() || !point.y.isFinite()) return null
+        val region = clampCropRegion(cropRegion, activeArray)
         val nx = (point.x / bufferWidth.toFloat()).coerceIn(0f, 1f)
         val ny = (point.y / bufferHeight.toFloat()).coerceIn(0f, 1f)
-        val x = activeArray.left + (nx * (activeArray.width - 1)).roundToInt()
-        val y = activeArray.top + (ny * (activeArray.height - 1)).roundToInt()
+        val x = region.left + (nx * (region.width - 1)).roundToInt()
+        val y = region.top + (ny * (region.height - 1)).roundToInt()
         return SensorPoint(
-            x = x.coerceIn(activeArray.left, activeArray.right - 1),
-            y = y.coerceIn(activeArray.top, activeArray.bottom - 1),
+            x = x.coerceIn(region.left, region.right - 1),
+            y = y.coerceIn(region.top, region.bottom - 1),
         )
     }
 

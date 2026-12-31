@@ -72,4 +72,47 @@ class TouchFocusMapperTest {
         val invalid = SensorRect(0, 0, 0, 0)
         assertEquals(invalid, TouchFocusMapper.focusRect(SensorPoint(10, 10), invalid))
     }
+
+    @Test
+    fun cropRegionRestrictsMappingToNonFullActiveArrayCrop() {
+        val active = SensorRect(0, 0, 4000, 3000)
+        val crop = SensorRect(1000, 750, 3000, 2250)
+        // Buffer corners/center map inside the crop, not the full active array.
+        assertEquals(
+            SensorPoint(1000, 750),
+            TouchFocusMapper.bufferPointToSensor(Point2D(0f, 0f), 1920, 1080, active, crop),
+        )
+        assertEquals(
+            SensorPoint(2999, 2249),
+            TouchFocusMapper.bufferPointToSensor(Point2D(1920f, 1080f), 1920, 1080, active, crop),
+        )
+        assertEquals(
+            SensorPoint(2000, 1500),
+            TouchFocusMapper.bufferPointToSensor(Point2D(960f, 540f), 1920, 1080, active, crop),
+        )
+        // Full-array mapping differs at the corner.
+        assertEquals(
+            SensorPoint(0, 0),
+            TouchFocusMapper.bufferPointToSensor(Point2D(0f, 0f), 1920, 1080, active, null),
+        )
+    }
+
+    @Test
+    fun clampCropRegionFallsBackAndClampsInsideActiveArray() {
+        val active = SensorRect(100, 50, 4100, 3050)
+        assertEquals(active, TouchFocusMapper.clampCropRegion(null, active))
+        assertEquals(active, TouchFocusMapper.clampCropRegion(SensorRect(0, 0, 0, 0), active))
+        assertEquals(
+            SensorRect(1000, 750, 3000, 2250),
+            TouchFocusMapper.clampCropRegion(SensorRect(1000, 750, 3000, 2250), active),
+        )
+        assertEquals(
+            active,
+            TouchFocusMapper.clampCropRegion(SensorRect(-500, -500, 9000, 9000), active),
+        )
+        assertEquals(
+            SensorRect(100, 50, 500, 400),
+            TouchFocusMapper.clampCropRegion(SensorRect(-100, -100, 500, 400), active),
+        )
+    }
 }

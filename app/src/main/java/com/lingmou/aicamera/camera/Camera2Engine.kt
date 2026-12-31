@@ -62,6 +62,8 @@ class Camera2Engine(
     private var previewViewportWidth = 0
     private var previewViewportHeight = 0
     private var displayRotationOverride: Int? = null
+    private var platformTextureTransform: PlatformTextureTransform? = null
+    private var lastCropRegion: SensorRect? = null
     private var catalog: CameraCatalog = CameraCatalog(null, null, emptyList())
     private var capabilities: CameraCapabilities? = null
     private var currentFacing: LensFacing = LensFacing.BACK
@@ -196,6 +198,10 @@ class Camera2Engine(
         }
     }
 
+    override fun updatePlatformTextureTransform(transform: PlatformTextureTransform?) = runOnCamera {
+        platformTextureTransform = transform
+    }
+
     override fun switchCamera() = runOnCamera {
         if (physicalRouteRunning) {
             postMessage("物理摄像头路由测试进行中，请稍后再切换摄像头")
@@ -314,6 +320,7 @@ class Camera2Engine(
         if (active != null && caps.supportsTouchFocusRegions && preview != null) {
             // Use the same display transform as CameraPreview; invert it (including the platform
             // front-camera mirror in bufferToSource) to get raw buffer / sensor coordinates.
+            val front = caps.lensFacing == LensFacing.FRONT
             val transform = PreviewTransformCalculator.compute(
                 viewWidth = previewViewportWidth,
                 viewHeight = previewViewportHeight,
@@ -321,7 +328,12 @@ class Camera2Engine(
                 bufferHeight = preview.height,
                 sensorOrientation = caps.sensorOrientation,
                 displayRotationDegrees = displayRotationDegrees(),
-                frontFacing = caps.lensFacing == LensFacing.FRONT,
+                frontFacing = front,
+                platformTransform = platformTextureTransform,
+                assumePlatformFrontMirror = PreviewMirrorPolicy.assumePlatformMirrorBeforeObservation(
+                    Build.VERSION.SDK_INT,
+                    front,
+                ),
             )
             val sensorPoint = transform?.viewToSensor(
                 Point2D(
@@ -329,6 +341,7 @@ class Camera2Engine(
                     normalizedY.coerceIn(0f, 1f) * previewViewportHeight,
                 ),
                 active,
+                cropRegion = lastCropRegion,
             )
             if (sensorPoint != null) {
                 val rect = TouchFocusMapper.focusRect(sensorPoint, active)
@@ -826,6 +839,12 @@ class Camera2Engine(
     // ---------------------------------------------------------------------------------------------
 
     private fun onPreviewCaptureCompleted(result: TotalCaptureResult) {
+        // Track the actual capture crop (digital zoom / SCALER_CROP_REGION) so touch focus maps into
+        // the displayed crop instead of assuming the full active array.
+        val crop = result.get(CaptureResult.SCALER_CROP_REGION)
+        if (crop != null && crop.width() > 0 && crop.height() > 0) {
+            lastCropRegion = SensorRect(crop.left, crop.top, crop.right, crop.bottom)
+        }
         val fs = activeFocus ?: return
         if (fs.generation != generation || fs.finished) return
         val stateName = CameraMetadataMaps.afStateName(result.get(CaptureResult.CONTROL_AF_STATE))
@@ -1035,6 +1054,10 @@ class Camera2Engine(
     }
 
     private fun closeSessionAndReader() {
+        // A new session may use a new camera/surface; discard the previous platform texture matrix
+        // and crop until fresh preview frames are observed.
+        platformTextureTransform = null
+        lastCropRegion = null
         try {
             captureSession?.stopRepeating()
         } catch (_: Throwable) {

@@ -23,11 +23,13 @@
 - TextureView 实时预览 + ImageReader JPEG 拍照；MediaStore pending 写入 `DCIM/Lingmou`
 - JPEG 方向计算、拍照中防重复、失败恢复预览
 - 连续 AF、单次 AF Trigger、AF 帧边界判定、CaptureFailure 权威优先、超时恢复
-- 预览变换：平台按官方规则对齐自然方向——后摄顺时针、前摄逆时针旋转 `SENSOR_ORIENTATION`；
-  前摄再由平台（`MIRROR_MODE_AUTO`，API 33+ 显式设置，API 30–32 依赖平台默认行为，未真机验证）
-  在自然方向做一次水平镜像，应用不重复传感器旋转、不重复镜像；应用只负责 Display Rotation
-  补偿与等比 Center Crop；TextureView 与触摸对焦共用同一变换及其逆变换
-- 触摸对焦：Compose/预览坐标 → sensor active array，提交 AF/AE 区域（不支持时降级普通 AF）
+- 预览变换链：`buffer → platformTextureTransform（SurfaceTexture.getTransformMatrix 实测）→
+  displayTransform（应用视图矩阵）→ view`；应用不假设 TextureView 已完成传感器旋转，而是读取
+  真实平台纹理变换并按需补齐。期望总变换遵循官方规则：后摄顺时针、前摄逆时针旋转
+  `SENSOR_ORIENTATION`，前摄水平镜像仅一次；API 33+ 显式 `MIRROR_MODE_AUTO`，API 30–32 使用
+  应用镜像策略并以实测矩阵为准（无隐藏 API，真机未验证）。显示与触摸对焦共用同一变换及其
+  逆变换；触摸映射读取 `CaptureResult.SCALER_CROP_REGION`，支持非 full-array 裁剪
+- 触摸对焦：Compose/预览坐标 → sensor active array（含当前裁剪区域），提交 AF/AE 区域（不支持时降级普通 AF）
 - 变焦：优先 `CONTROL_ZOOM_RATIO`，回退 `SCALER_CROP_REGION` 并校验边界
 - 曝光补偿：运行时读取范围与步进
 - 物理摄像头路由诊断：逻辑相机 + `OutputConfiguration.setPhysicalCameraId`，

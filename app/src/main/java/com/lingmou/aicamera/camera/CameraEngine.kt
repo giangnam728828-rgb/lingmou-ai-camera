@@ -30,6 +30,7 @@ interface CameraEngine : AutoCloseable {
     fun detachPreviewSurface()
     fun updateDisplayRotation(degrees: Int)
     fun updatePreviewViewport(width: Int, height: Int)
+    fun updatePlatformTextureTransform(transform: PlatformTextureTransform?)
     fun switchCamera()
     fun capture()
     fun focusAt(normalizedX: Float, normalizedY: Float)

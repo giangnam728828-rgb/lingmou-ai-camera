@@ -54,37 +54,25 @@ data class AffineMatrix(
 }
 
 /**
- * Unified preview transform for Camera2 + TextureView, shared by display rendering and touch
- * focus mapping.
+ * Complete preview transform chain shared by TextureView rendering and touch focus:
  *
- * Platform behavior (Android Camera2 + TextureView, official Camera preview documentation):
- * - Surface/TextureView apply the camera transform carried by the stream and align the raw buffer
- *   with the device's natural orientation ("source", dimensions sourceWidth x sourceHeight,
- *   swapped vs raw buffer when sensorOrientation is 90/270):
- *   - Back camera: rotate buffer CLOCKWISE by SENSOR_ORIENTATION.
- *   - Front camera: rotate buffer COUNTER-CLOCKWISE by SENSOR_ORIENTATION (equivalently clockwise
- *     by 360 - SENSOR_ORIENTATION; e.g. 270 -> 90 clockwise).
- *   The app must not apply the sensor rotation again.
- * - Camera2 OutputConfiguration defaults to MIRROR_MODE_AUTO: for a front-facing camera the camera
- *   transform additionally mirrors the source horizontally in natural orientation (after the sensor
- *   rotation). SurfaceView/TextureView apply this automatically via the SurfaceTexture transform.
- *   The platform mirror is counted exactly once; the app must not mirror front preview again.
- * - TextureView does NOT compensate for Display Rotation or aspect ratio. The app rotates the
- *   source by -displayRotation degrees (display compensation) around the view center and applies a
- *   uniform center-crop scale. Mirroring already lives in the source, so the app's display transform
- *   is identical for front and back.
- * - Default TextureView stretches the source to fill the view; [textureViewMatrix] corrects that
- *   with a uniform center-crop scale/rotation.
+ *   raw Camera2 buffer
+ *     -> platformTextureTransform (SurfaceTexture.getTransformMatrix: sensor rotation + mirror)
+ *     -> displayTransform (app display rotation compensation, correction, center crop)
+ *     -> view (TextureView pixels)
  *
- * Coordinate spaces:
- * - buffer: raw camera buffer pixels (bufferWidth x bufferHeight, sensor orientation).
- * - source: platform-aligned pixels in natural orientation (sourceWidth x sourceHeight); already
- *   horizontally mirrored for front cameras.
- * - view: TextureView pixels after app scale/rotation.
+ * TextureView's default draw stretches the platform source image to the view. The app only sets
+ * [textureViewMatrix] via TextureView.setTransform(); that matrix is defined in the default view
+ * coordinate space and must satisfy:
  *
- * Forward: view = sourceToView(source(buffer)).
- * Inverse (touch focus): view -> source (viewToSource) -> buffer (inverse of bufferToSource,
- * including the platform front mirror) -> sensor active array.
+ *   textureViewMatrix(defaultStretch(platformTextureTransform(buffer))) = bufferToView(buffer)
+ *
+ * where defaultStretch maps platform source pixels to the view by filling it. The chain therefore
+ * does not assume TextureView pre-rotated the buffer: the real platform transform is read from the
+ * SurfaceTexture, and if it is missing (e.g. identity or unmirrored on API 30-32), displayTransform
+ * carries the missing rotation/mirror so the total result is always the desired official mapping:
+ * back sensor clockwise, front sensor counter-clockwise, front horizontally mirrored exactly once,
+ * display rotation compensated, uniform center crop.
  */
 data class PreviewTransform(
     val sensorOrientationDegrees: Int,
@@ -95,24 +83,42 @@ data class PreviewTransform(
     val viewHeight: Int,
     val bufferWidth: Int,
     val bufferHeight: Int,
-    val sourceWidth: Int,
-    val sourceHeight: Int,
+    /** Dimensions of the image actually presented by the SurfaceTexture platform transform. */
+    val platformSourceWidth: Int,
+    val platformSourceHeight: Int,
+    /** Dimensions of the official natural-orientation source (sensor rotation applied). */
+    val desiredSourceWidth: Int,
+    val desiredSourceHeight: Int,
     val frontFacing: Boolean,
+    val platformMirrored: Boolean,
+    val platformFromSurfaceTexture: Boolean,
     val scale: Float,
-    val bufferToSource: AffineMatrix,
-    val sourceToBuffer: AffineMatrix,
-    val sourceToView: AffineMatrix,
-    val viewToSource: AffineMatrix,
+    /** Official buffer -> natural source transform (desired rotation + single front mirror). */
+    val desiredBufferToSource: AffineMatrix,
+    /** Actual platform transform from SurfaceTexture (or fallback before observation). */
+    val platformBufferToSource: AffineMatrix,
+    val platformSourceToBuffer: AffineMatrix,
+    /** App display transform: platform source pixels -> view pixels. */
+    val displayTransform: AffineMatrix,
+    /** Inverse of displayTransform: view pixels -> platform source pixels. */
+    val viewToDisplaySource: AffineMatrix,
+    /** Final total mapping: raw buffer pixels -> view pixels. Always the desired official mapping. */
     val bufferToView: AffineMatrix,
+    /** Inverse of bufferToView: view pixels -> raw buffer pixels (touch focus). */
     val viewToBuffer: AffineMatrix,
+    /** Matrix to pass to TextureView.setTransform (default view coordinates -> final view). */
     val textureViewMatrix: AffineMatrix,
 ) {
     fun bufferToView(point: Point2D): Point2D = bufferToView.map(point)
 
     fun viewToBuffer(point: Point2D): Point2D = viewToBuffer.map(point)
 
-    /** Maps a view pixel to sensor active-array pixels through the same inverse display path. */
-    fun viewToSensor(viewPoint: Point2D, activeArray: SensorRect): SensorPoint? {
+    /** Maps a view pixel to sensor active-array pixel coordinates through the shared inverse chain. */
+    fun viewToSensor(
+        viewPoint: Point2D,
+        activeArray: SensorRect,
+        cropRegion: SensorRect? = null,
+    ): SensorPoint? {
         if (!activeArray.isValid || viewWidth <= 0 || viewHeight <= 0) return null
         val clampedView = Point2D(
             viewPoint.x.coerceIn(0f, viewWidth.toFloat()),
@@ -124,16 +130,22 @@ data class PreviewTransform(
             bufferWidth = bufferWidth,
             bufferHeight = bufferHeight,
             activeArray = activeArray,
+            cropRegion = cropRegion,
         )
     }
 
-    /** Forward sensor active-array point -> view point; inverse of viewToSensor within rounding. */
-    fun sensorToView(sensorPoint: SensorPoint, activeArray: SensorRect): Point2D? {
+    /** Forward sensor -> view mapping; inverse of [viewToSensor] within rounding. */
+    fun sensorToView(
+        sensorPoint: SensorPoint,
+        activeArray: SensorRect,
+        cropRegion: SensorRect? = null,
+    ): Point2D? {
         if (!activeArray.isValid) return null
-        val dx = (activeArray.width - 1).coerceAtLeast(1)
-        val dy = (activeArray.height - 1).coerceAtLeast(1)
-        val nx = (sensorPoint.x - activeArray.left).toFloat() / dx
-        val ny = (sensorPoint.y - activeArray.top).toFloat() / dy
+        val region = TouchFocusMapper.clampCropRegion(cropRegion, activeArray)
+        val dx = (region.width - 1).coerceAtLeast(1)
+        val dy = (region.height - 1).coerceAtLeast(1)
+        val nx = ((sensorPoint.x - region.left).toFloat() / dx).coerceIn(0f, 1f)
+        val ny = ((sensorPoint.y - region.top).toFloat() / dy).coerceIn(0f, 1f)
         if (!nx.isFinite() || !ny.isFinite()) return null
         return bufferToView(Point2D(nx * bufferWidth, ny * bufferHeight))
     }
@@ -151,15 +163,13 @@ object PreviewTransformCalculator {
         return if (sensor % 180 != 0) bufferHeight to bufferWidth else bufferWidth to bufferHeight
     }
 
-    /** Display compensation rotation applied on top of the platform sensor-aligned source. */
+    /** Display compensation rotation applied on top of the platform source. */
     fun displayCompensationDegrees(displayRotationDegrees: Int): Int =
         normalizeDegrees(-normalizeDegrees(displayRotationDegrees))
 
     /**
      * Net raw-buffer-to-display clockwise rotation excluding reflections: platform sensor rotation
-     * (+sensor clockwise for back, -sensor i.e. counter-clockwise for front, per official Camera2
-     * preview rules) followed by display compensation (-display). The front horizontal mirror is a
-     * reflection handled separately in [bufferToSourceMatrix].
+     * (+sensor clockwise for back, -sensor counter-clockwise for front) then display compensation.
      */
     fun relativeRotationDegrees(
         sensorOrientation: Int,
@@ -172,22 +182,8 @@ object PreviewTransformCalculator {
         return normalizeDegrees(platformRotation - display)
     }
 
-    private fun cosSin(degrees: Int): Pair<Float, Float> {
-        val normalized = normalizeDegrees(degrees)
-        return when (normalized) {
-            0 -> 1f to 0f
-            90 -> 0f to 1f
-            180 -> -1f to 0f
-            270 -> 0f to -1f
-            else -> {
-                val rad = Math.toRadians(normalized.toDouble())
-                cos(rad).toFloat() to sin(rad).toFloat()
-            }
-        }
-    }
-
     /** Clockwise rotation matrix by 0/90/180/270 degrees within a [width] x [height] buffer. */
-    private fun clockwiseRotationMatrix(width: Int, height: Int, degrees: Int): AffineMatrix {
+    fun clockwiseRotationMatrix(width: Int, height: Int, degrees: Int): AffineMatrix {
         return when (normalizeDegrees(degrees)) {
             90 -> AffineMatrix(
                 scaleX = 0f,
@@ -218,31 +214,45 @@ object PreviewTransformCalculator {
     }
 
     /**
-     * Platform transform that maps raw buffer pixels to natural-orientation source pixels:
-     * - Back camera: clockwise rotation by sensorOrientation.
-     * - Front camera: counter-clockwise rotation by sensorOrientation (clockwise by
-     *   360 - sensorOrientation; 270 -> clockwise 90), then (MIRROR_MODE_AUTO) a horizontal mirror
-     *   in natural orientation (x -> sourceWidth - x). The mirror is applied exactly once.
+     * Legacy helper kept for callers/tests that only need the official buffer -> natural source
+     * transform: back clockwise by sensor; front counter-clockwise by sensor then mirrored once.
      */
     fun bufferToSourceMatrix(
         bufferWidth: Int,
         bufferHeight: Int,
         sensorOrientationDegrees: Int,
         frontFacing: Boolean,
-    ): AffineMatrix {
-        val sensor = normalizeDegrees(sensorOrientationDegrees)
-        val sourceW = if (sensor % 180 != 0) bufferHeight else bufferWidth
-        // Official rule: back = clockwise by sensor; front = counter-clockwise by sensor.
-        val platformRotationDegrees = if (frontFacing) normalizeDegrees(-sensor) else sensor
-        val rotation = clockwiseRotationMatrix(bufferWidth, bufferHeight, platformRotationDegrees)
-        if (!frontFacing) return rotation
-        // Mirror in natural-orientation source space, after the platform sensor rotation.
-        val horizontalMirror = AffineMatrix(-1f, 0f, sourceW.toFloat(), 0f, 1f, 0f)
-        return rotation.compose(horizontalMirror)
+    ): AffineMatrix = PlatformTextureTransformParser.expected(
+        bufferWidth = bufferWidth,
+        bufferHeight = bufferHeight,
+        sensorOrientation = sensorOrientationDegrees,
+        frontFacing = frontFacing,
+        includeFrontMirror = frontFacing,
+    ).bufferToSource
+
+    private fun cosSin(degrees: Int): Pair<Float, Float> {
+        val normalized = normalizeDegrees(degrees)
+        return when (normalized) {
+            0 -> 1f to 0f
+            90 -> 0f to 1f
+            180 -> -1f to 0f
+            270 -> 0f to -1f
+            else -> {
+                val rad = Math.toRadians(normalized.toDouble())
+                cos(rad).toFloat() to sin(rad).toFloat()
+            }
+        }
     }
 
     /**
-     * Builds the center-crop preview transform. Returns null for non-positive view or buffer sizes.
+     * Builds the full preview transform chain.
+     *
+     * @param platformTransform actual transform parsed from SurfaceTexture.getTransformMatrix();
+     *   null falls back to [PlatformTextureTransformParser.expected].
+     * @param assumePlatformFrontMirror fallback only (before the actual matrix is observed): whether
+     *   the platform is expected to already contain the front mirror. API 33+ (explicit
+     *   MIRROR_MODE_AUTO) passes true; API 30-32 passes false so the app applies the mirror until
+     *   the real platform transform is measured (see [PreviewMirrorPolicy]).
      */
     fun compute(
         viewWidth: Int,
@@ -252,26 +262,45 @@ object PreviewTransformCalculator {
         sensorOrientation: Int,
         displayRotationDegrees: Int,
         frontFacing: Boolean,
+        platformTransform: PlatformTextureTransform? = null,
+        assumePlatformFrontMirror: Boolean = false,
     ): PreviewTransform? {
         if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) return null
         val sensor = normalizeDegrees(sensorOrientation)
         val display = normalizeDegrees(displayRotationDegrees)
-        val sensorSwap = sensor % 180 != 0
-        val sourceW = if (sensorSwap) bufferHeight else bufferWidth
-        val sourceH = if (sensorSwap) bufferWidth else bufferHeight
-        val displayComp = displayCompensationDegrees(display)
 
+        // Desired official total: sensor rotation per facing + exactly one front mirror.
+        val desired = PlatformTextureTransformParser.expected(
+            bufferWidth = bufferWidth,
+            bufferHeight = bufferHeight,
+            sensorOrientation = sensor,
+            frontFacing = frontFacing,
+            includeFrontMirror = frontFacing,
+        )
+        // Actual platform transform: measured matrix when available, otherwise documented fallback.
+        val platform = platformTransform
+            ?.takeIf { it.isCompatibleWith(bufferWidth, bufferHeight) }
+            ?: PlatformTextureTransformParser.expected(
+                bufferWidth = bufferWidth,
+                bufferHeight = bufferHeight,
+                sensorOrientation = sensor,
+                frontFacing = frontFacing,
+                includeFrontMirror = frontFacing && assumePlatformFrontMirror,
+            )
+
+        // App display transform from desired natural source to view: -display rotation + center crop.
+        val displayComp = displayCompensationDegrees(display)
         val displaySwap = displayComp % 180 != 0
-        val orientedW = if (displaySwap) sourceH else sourceW
-        val orientedH = if (displaySwap) sourceW else sourceH
+        val desiredW = desired.sourceWidth
+        val desiredH = desired.sourceHeight
+        val orientedW = if (displaySwap) desiredH else desiredW
+        val orientedH = if (displaySwap) desiredW else desiredH
         val scale = maxOf(
             viewWidth.toFloat() / orientedW.toFloat(),
             viewHeight.toFloat() / orientedH.toFloat(),
         )
-
         val (cosC, sinC) = cosSin(displayComp)
-        // No app-side mirror: the platform camera transform already mirrors front preview.
-        val toOrigin = AffineMatrix(1f, 0f, -sourceW / 2f, 0f, 1f, -sourceH / 2f)
+        val toOrigin = AffineMatrix(1f, 0f, -desiredW / 2f, 0f, 1f, -desiredH / 2f)
         val rotateScale = AffineMatrix(
             scaleX = scale * cosC,
             skewX = -scale * sinC,
@@ -281,25 +310,27 @@ object PreviewTransformCalculator {
             translateY = 0f,
         )
         val toCenter = AffineMatrix(1f, 0f, viewWidth / 2f, 0f, 1f, viewHeight / 2f)
-        val sourceToView = toOrigin.compose(rotateScale).compose(toCenter)
-        val viewToSource = sourceToView.inverse() ?: return null
+        val desiredSourceToView = toOrigin.compose(rotateScale).compose(toCenter)
+        val desiredBufferToView = desired.bufferToSource.compose(desiredSourceToView)
 
-        val bufferToSource = bufferToSourceMatrix(bufferWidth, bufferHeight, sensor, frontFacing)
-        val sourceToBuffer = bufferToSource.inverse() ?: return null
-        val bufferToView = bufferToSource.compose(sourceToView)
-        val viewToBuffer = bufferToView.inverse() ?: return null
+        // Correction/display transform in platform source space: platform source -> buffer -> view.
+        val platformSourceToBuffer = platform.bufferToSource.inverse() ?: return null
+        val displayTransform = platformSourceToBuffer.compose(desiredBufferToView)
+        val viewToDisplaySource = displayTransform.inverse() ?: return null
 
-        // TextureView default content is the platform-aligned source stretched to fill the view.
-        // default view point p = (sourceX / sourceW * viewW, sourceY / sourceH * viewH).
-        val defaultStretch = AffineMatrix(
-            scaleX = sourceW.toFloat() / viewWidth.toFloat(),
+        // TextureView default draw stretches platform source to fill the view; V maps default view
+        // coordinates to final view coordinates so that V(defaultStretch(platform(buffer))) is
+        // always desiredBufferToView(buffer).
+        val defaultViewToPlatformSource = AffineMatrix(
+            scaleX = platform.sourceWidth.toFloat() / viewWidth.toFloat(),
             skewX = 0f,
             translateX = 0f,
             skewY = 0f,
-            scaleY = sourceH.toFloat() / viewHeight.toFloat(),
+            scaleY = platform.sourceHeight.toFloat() / viewHeight.toFloat(),
             translateY = 0f,
         )
-        val textureViewMatrix = defaultStretch.compose(sourceToView)
+        val textureViewMatrix = defaultViewToPlatformSource.compose(displayTransform)
+        val viewToBuffer = desiredBufferToView.inverse() ?: return null
 
         return PreviewTransform(
             sensorOrientationDegrees = sensor,
@@ -310,15 +341,20 @@ object PreviewTransformCalculator {
             viewHeight = viewHeight,
             bufferWidth = bufferWidth,
             bufferHeight = bufferHeight,
-            sourceWidth = sourceW,
-            sourceHeight = sourceH,
+            platformSourceWidth = platform.sourceWidth,
+            platformSourceHeight = platform.sourceHeight,
+            desiredSourceWidth = desiredW,
+            desiredSourceHeight = desiredH,
             frontFacing = frontFacing,
+            platformMirrored = platform.mirrored,
+            platformFromSurfaceTexture = platform.fromSurfaceTexture,
             scale = scale,
-            bufferToSource = bufferToSource,
-            sourceToBuffer = sourceToBuffer,
-            sourceToView = sourceToView,
-            viewToSource = viewToSource,
-            bufferToView = bufferToView,
+            desiredBufferToSource = desired.bufferToSource,
+            platformBufferToSource = platform.bufferToSource,
+            platformSourceToBuffer = platformSourceToBuffer,
+            displayTransform = displayTransform,
+            viewToDisplaySource = viewToDisplaySource,
+            bufferToView = desiredBufferToView,
             viewToBuffer = viewToBuffer,
             textureViewMatrix = textureViewMatrix,
         )
