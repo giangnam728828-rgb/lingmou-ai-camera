@@ -324,6 +324,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
         val startNs = System.nanoTime()
         val notes = mutableListOf<String>()
         val tracker = RequestTracker(notes)
+        val afFailureInfo = AtomicReference<CaptureFailureInfo?>()
 
         fun finish(
             status: String,
@@ -467,6 +468,14 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 }
 
                 override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    // Read the full public CaptureFailure diagnostics before marking the failure.
+                    val failureInfo = CaptureFailureMapper.fromRaw(
+                        reasonCode = failure.reason,
+                        frameNumber = failure.frameNumber,
+                        sequenceId = failure.sequenceId,
+                        imageCaptured = failure.wasImageCaptured(),
+                    )
+                    afFailureInfo.set(failureInfo)
                     // Failure is authoritative in the tracker: later preview results cannot override it.
                     afTracker.onTriggerCaptureFailed()
                     completionLatch.countDown()
@@ -538,6 +547,12 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 "ignoredBeforeBoundary=${afTracker.ignoredBeforeBoundaryCount()}; " +
                 "ignoredMissingFrameNumber=${afTracker.ignoredMissingFrameNumberCount()}; " +
                 "ignoredBeforeBoundaryEstablished=${afTracker.ignoredBeforeBoundaryEstablishedCount()}"
+            val failureInfo = afFailureInfo.get()
+            notes += if (failureInfo != null) {
+                "captureFailure=${failureInfo.toNoteText()}"
+            } else {
+                "captureFailure=none"
+            }
             val captureResult = captureResultMap(terminalResult.get() ?: lastResult.get())
             return when (afTracker.classify(chosenAf)) {
                 AfFrameBoundaryTracker.Outcome.SUCCESS -> finish(
@@ -548,10 +563,13 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 )
                 AfFrameBoundaryTracker.Outcome.FAILED -> if (afTracker.isTriggerCaptureFailed()) finish(
                     "failed",
-                    "AF trigger capture failed (onCaptureFailed); failure is authoritative and later results are ignored",
+                    "AF trigger capture failed (onCaptureFailed, reason=${failureInfo?.reason ?: "not_observed"}); " +
+                        "failure is authoritative and later results are ignored",
                     captureResult = null,
                     errorType = "AfCaptureFailed",
-                    errorMessage = "triggerCaptureFailed=true; triggerFrameBoundary=${boundaryFrame ?: "not_observed"}; " +
+                    errorMessage = "triggerCaptureFailed=true; " +
+                        (failureInfo?.toErrorMessageText() ?: "captureFailure=not_observed") + "; " +
+                        "triggerFrameBoundary=${boundaryFrame ?: "not_observed"}; " +
                         "terminalAfState=${afTracker.terminalAfState() ?: "none"}; observedAfStates=$observedText; " +
                         "postTriggerAfStates=$postTriggerText",
                 ) else finish(
