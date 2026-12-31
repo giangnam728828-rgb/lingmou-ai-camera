@@ -27,7 +27,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.time.Instant
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
@@ -432,35 +431,45 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 )
             }
 
-            val observed = Collections.synchronizedList(mutableListOf<String>())
-            val terminalState = AtomicReference<String?>()
+            val afTracker = AfFrameBoundaryTracker()
             val terminalResult = AtomicReference<TotalCaptureResult?>()
             val lastResult = AtomicReference<TotalCaptureResult?>()
             val firstResultLatch = CountDownLatch(1)
             val completionLatch = CountDownLatch(1)
-            val triggerIssued = AtomicBoolean(false)
+            val triggerCaptureFailed = AtomicBoolean(false)
 
-            fun recordResult(result: TotalCaptureResult) {
+            fun recordResult(origin: AfFrameBoundaryTracker.ResultOrigin, result: TotalCaptureResult) {
                 lastResult.set(result)
                 firstResultLatch.countDown()
                 val stateName = result.get(CaptureResult.CONTROL_AF_STATE)?.let { CapabilityMapper.afState(it) }
-                if (stateName != null) {
-                    synchronized(observed) {
-                        if (observed.isEmpty() || observed.last() != stateName) observed.add(stateName)
-                    }
-                    // Completion is only accepted from CaptureResult frames received after the single
-                    // START request was issued; pre-trigger preview frames can never declare AF done.
-                    if (triggerIssued.get() && (stateName == "FOCUSED_LOCKED" || stateName == "NOT_FOCUSED_LOCKED")) {
-                        terminalResult.set(result)
-                        terminalState.set(stateName)
-                        completionLatch.countDown()
-                    }
+                val frameNumber = result.frameNumber.takeIf { it >= 0L }
+                // Only frames at or after the trigger frame boundary can produce a terminal verdict.
+                val accepted = afTracker.onCaptureResult(origin, frameNumber, stateName)
+                if (accepted) {
+                    terminalResult.set(result)
+                    completionLatch.countDown()
                 }
             }
 
-            val observedCallback = object : CameraCaptureSession.CaptureCallback() {
+            val previewCallback = object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                    recordResult(result)
+                    recordResult(AfFrameBoundaryTracker.ResultOrigin.PREVIEW, result)
+                }
+            }
+            // Dedicated callback for the single trigger request: its onCaptureStarted() frameNumber is
+            // the authoritative AF trigger frame boundary; its CaptureResult belongs to the trigger.
+            val triggerCallback = object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    afTracker.onTriggerCaptureStarted(frameNumber.takeIf { it >= 0L })
+                }
+
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    recordResult(AfFrameBoundaryTracker.ResultOrigin.TRIGGER, result)
+                }
+
+                override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                    triggerCaptureFailed.set(true)
+                    completionLatch.countDown()
                 }
             }
 
@@ -473,7 +482,7 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
             }
             tracker.apply(previewBuilder, keys, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF, "OFF")
             try {
-                session.setRepeatingRequest(previewBuilder.build(), observedCallback, callbackHandler)
+                session.setRepeatingRequest(previewBuilder.build(), previewCallback, callbackHandler)
             } catch (t: Throwable) {
                 tracker.markRejected("setRepeatingRequest(preview)", t)
                 return finish("failed", "Preview repeating request was rejected", errorType = "RequestRejected", errorMessage = "${t.javaClass.simpleName}: ${t.message}")
@@ -501,62 +510,82 @@ class CameraRuntimeTester(private val context: Context) : AutoCloseable {
                 )
             }
             val triggerRequest = triggerBuilder.build()
-            triggerIssued.set(true)
             try {
-                // One-shot capture. The still-running repeating preview request keeps delivering
-                // CaptureResult frames so CONTINUOUS AF and lock transitions are observed over time.
-                session.capture(triggerRequest, observedCallback, callbackHandler)
+                // One-shot capture with its own callback. The still-running repeating preview request keeps
+                // delivering CaptureResult frames so CONTINUOUS AF and lock transitions are observed over time.
+                session.capture(triggerRequest, triggerCallback, callbackHandler)
             } catch (t: Throwable) {
-                triggerIssued.set(false)
                 tracker.markRejected("capture(afTrigger)", t)
                 return finish("failed", "AF trigger capture request was rejected", errorType = "RequestRejected", errorMessage = "${t.javaClass.simpleName}: ${t.message}")
             }
             notes += "afTriggerIssuedAsSingleCapture=true; afTriggerUsedInRepeatingRequest=false; triggerIssuedOnce=true; " +
-                "terminalStateAcceptedOnlyFromPostTriggerCaptureResults=true"
+                "terminalStateAcceptedOnlyFromFramesAtOrAfterTriggerBoundary=true"
 
             val completed = completionLatch.await(4500L, TimeUnit.MILLISECONDS)
-            val terminal = terminalState.get()
-            val observedText = synchronized(observed) { observed.joinToString(" -> ") }.ifEmpty { "none" }
+            val observedText = afTracker.observedStates().joinToString(" -> ").ifEmpty { "none" }
+            val postTriggerText = afTracker.postTriggerStates().joinToString(" -> ").ifEmpty { "none" }
+            val boundaryFrame = afTracker.triggerFrameBoundary()
             notes += "observedAfStates=$observedText"
+            notes += "postTriggerAfStates=$postTriggerText"
+            notes += "afTriggerFrameBoundary=${boundaryFrame ?: "not_observed"}; boundarySource=${afTracker.boundarySource()}; " +
+                "triggerStartFrame=${afTracker.triggerStartFrameNumber() ?: "not_observed"}; " +
+                "triggerResultFrame=${afTracker.triggerResultFrameNumber() ?: "not_observed"}; " +
+                "triggerResultFrameMismatch=${afTracker.triggerResultFrameMismatch()}"
+            notes += "terminalAfState=${afTracker.terminalAfState() ?: "none"}; terminalFrame=${afTracker.terminalFrameNumber() ?: "none"}; " +
+                "terminalOrigin=${afTracker.terminalOrigin() ?: "none"}; " +
+                "ignoredBeforeBoundary=${afTracker.ignoredBeforeBoundaryCount()}; " +
+                "ignoredMissingFrameNumber=${afTracker.ignoredMissingFrameNumberCount()}; " +
+                "ignoredBeforeBoundaryEstablished=${afTracker.ignoredBeforeBoundaryEstablishedCount()}"
             val captureResult = captureResultMap(terminalResult.get() ?: lastResult.get())
-            return when {
-                terminal == "FOCUSED_LOCKED" -> finish(
-                    "success", "AF trigger completed with FOCUSED_LOCKED (observed from continuous CaptureResult stream)",
+            return when (afTracker.classify(chosenAf)) {
+                AfFrameBoundaryTracker.Outcome.SUCCESS -> finish(
+                    "success",
+                    "AF trigger completed with FOCUSED_LOCKED on frame ${afTracker.terminalFrameNumber()} " +
+                        "(frame >= trigger boundary $boundaryFrame)",
                     captureResult = captureResult,
                 )
-                terminal == "NOT_FOCUSED_LOCKED" -> finish(
-                    "failed", "AF trigger completed with NOT_FOCUSED_LOCKED",
+                AfFrameBoundaryTracker.Outcome.FAILED -> finish(
+                    "failed",
+                    "AF trigger completed with NOT_FOCUSED_LOCKED on frame ${afTracker.terminalFrameNumber()} " +
+                        "(frame >= trigger boundary $boundaryFrame)",
                     captureResult = captureResult, errorType = "AfNotFocused",
-                    errorMessage = "terminalAfState=NOT_FOCUSED_LOCKED; observedAfStates=$observedText",
+                    errorMessage = "terminalAfState=NOT_FOCUSED_LOCKED; terminalFrame=${afTracker.terminalFrameNumber()}; " +
+                        "triggerFrameBoundary=$boundaryFrame; observedAfStates=$observedText; postTriggerAfStates=$postTriggerText",
                 )
-                !completed -> {
-                    val continuousMode = chosenAf == "CONTINUOUS_PICTURE" || chosenAf == "CONTINUOUS_VIDEO"
-                    val scanningStates = setOf("ACTIVE_SCAN", "PASSIVE_SCAN", "PASSIVE_FOCUSED", "PASSIVE_UNFOCUSED")
-                    val observedList = synchronized(observed) { observed.toList() }
-                    val observedScanning = observedList.any { it in scanningStates }
-                    if (continuousMode && observedScanning) {
-                        finish(
-                            "continuous_scanning",
-                            "No FOCUSED_LOCKED/NOT_FOCUSED_LOCKED observed within 4500ms; continuous AF states observed: $observedText (no lock claimed)",
-                            captureResult = captureResult,
-                            errorType = "AfNoLockObserved",
-                            errorMessage = "selectedAfMode=$chosenAf; observedAfStates=$observedText; continuousOnlyDevice=${CapabilityMapper.isContinuousOnlyAf(afModes)}",
-                            timedOut = true,
-                        )
+                AfFrameBoundaryTracker.Outcome.CONTINUOUS_SCANNING -> finish(
+                    "continuous_scanning",
+                    "No FOCUSED_LOCKED/NOT_FOCUSED_LOCKED observed within 4500ms on frames at/after trigger boundary " +
+                        "$boundaryFrame; continuous AF states observed: $postTriggerText (no lock claimed)",
+                    captureResult = captureResult,
+                    errorType = "AfNoLockObserved",
+                    errorMessage = "selectedAfMode=$chosenAf; triggerFrameBoundary=$boundaryFrame; " +
+                        "observedAfStates=$observedText; postTriggerAfStates=$postTriggerText; " +
+                        "continuousOnlyDevice=${CapabilityMapper.isContinuousOnlyAf(afModes)}",
+                    timedOut = true,
+                )
+                AfFrameBoundaryTracker.Outcome.TIMEOUT -> finish(
+                    "timeout",
+                    "AF trigger produced no terminal lock state within 4500ms at/after trigger boundary " +
+                        "$boundaryFrame; states after boundary: $postTriggerText",
+                    captureResult = captureResult,
+                    errorType = "AfTimeout",
+                    errorMessage = "selectedAfMode=$chosenAf; triggerFrameBoundary=$boundaryFrame; " +
+                        "observedAfStates=$observedText; postTriggerAfStates=$postTriggerText",
+                    timedOut = true,
+                )
+                AfFrameBoundaryTracker.Outcome.TRIGGER_NOT_OBSERVED -> finish(
+                    "failed",
+                    if (triggerCaptureFailed.get()) {
+                        "AF trigger capture request failed; no trigger frame boundary or trigger CaptureResult observed (unverified)"
                     } else {
-                        finish(
-                            "timeout",
-                            "AF trigger produced no terminal lock state within 4500ms; observed states: $observedText",
-                            captureResult = captureResult,
-                            errorType = "AfTimeout",
-                            errorMessage = "selectedAfMode=$chosenAf; observedAfStates=$observedText",
-                            timedOut = true,
-                        )
-                    }
-                }
-                else -> finish(
-                    "failed", "AF test ended without a terminal state",
-                    captureResult = captureResult, errorType = "AfIncomplete",
+                        "AF trigger request produced no frame boundary within 4500ms " +
+                            "(no trigger onCaptureStarted or trigger CaptureResult); AF result unverified"
+                    },
+                    captureResult = null,
+                    errorType = "AfTriggerNotObserved",
+                    errorMessage = "triggerStartFrame=not_observed; triggerResultFrame=not_observed; " +
+                        "triggerCaptureFailed=${triggerCaptureFailed.get()}; observedAfStates=$observedText",
+                    timedOut = !triggerCaptureFailed.get(),
                 )
             }
         } catch (t: Throwable) {
