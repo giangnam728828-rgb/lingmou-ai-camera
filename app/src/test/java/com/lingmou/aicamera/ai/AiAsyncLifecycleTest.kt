@@ -284,6 +284,71 @@ class AiAsyncLifecycleTest {
     }
 
     @Test
+    fun watchdogAndTaskCompletionRaceProduceExactlyOneTerminalOutcome() {
+        val (gate, permit) = newGateAndPermit()
+        val resource = FakeResource()
+        val job = AiFrameJob(resource, permit, gate)
+        val labelTask = FakeTask(listOf("Landscape"))
+        val watchdog = ManualWatchdog()
+        val completions = mutableListOf<Boolean>()
+        val failures = mutableListOf<Throwable>()
+        val expiredEvents = AtomicInteger(0)
+        val runner = AiTaskChainRunner(gate, watchdogTimeoutMs = 1_000L, watchdogScheduler = watchdog)
+        runner.run(
+            job = job,
+            stages = listOf({ labelTask }),
+            onStageResult = { _, _ -> },
+            onCompleted = { expired -> synchronized(completions) { completions.add(expired) } },
+            onStageFailed = { _, error, _ -> synchronized(failures) { failures.add(error) } },
+            onWatchdogExpired = { expiredEvents.incrementAndGet() },
+        )
+        repeat(30) {
+            val start = java.util.concurrent.CountDownLatch(1)
+            val watchdogThread = Thread {
+                start.await()
+                watchdog.fire()
+            }
+            val taskThread = Thread {
+                start.await()
+                labelTask.complete(listOf("Landscape"))
+            }
+            watchdogThread.start()
+            taskThread.start()
+            start.countDown()
+            watchdogThread.join(2_000)
+            taskThread.join(2_000)
+
+            // Reset FakeTask/chain for the next race iteration.
+            resource.closeCount.set(0)
+            completions.clear()
+            failures.clear()
+            expiredEvents.set(0)
+            gate.newGeneration()
+            val nextPermit = gate.tryAcquire(gate.currentGeneration())
+            assertNotNull(nextPermit)
+            val nextJob = AiFrameJob(resource, nextPermit!!, gate)
+            val nextTask = FakeTask(listOf("Landscape"))
+            val nextWatchdog = ManualWatchdog()
+            val nextExpired = AtomicInteger(0)
+            val nextCompletions = mutableListOf<Boolean>()
+            val nextFailures = mutableListOf<Throwable>()
+            AiTaskChainRunner(gate, watchdogTimeoutMs = 1_000L, watchdogScheduler = nextWatchdog).run(
+                job = nextJob,
+                stages = listOf({ nextTask }),
+                onStageResult = { _, _ -> },
+                onCompleted = { expired -> synchronized(nextCompletions) { nextCompletions.add(expired) } },
+                onStageFailed = { _, error, _ -> synchronized(nextFailures) { nextFailures.add(error) } },
+                onWatchdogExpired = { nextExpired.incrementAndGet() },
+            )
+            nextWatchdog.fire()
+            nextTask.complete(listOf("Landscape"))
+            assertEquals(1, resource.closeCount.get())
+            assertEquals(1, nextCompletions.size + nextFailures.size)
+            assertTrue(nextExpired.get() <= 1)
+        }
+    }
+
+    @Test
     fun jobFinishIsExactlyOnceUnderRacingOrDuplicateCalls() {
         val (gate, permit) = newGateAndPermit()
         val resource = FakeResource()

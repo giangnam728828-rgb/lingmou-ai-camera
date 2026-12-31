@@ -39,10 +39,13 @@ data class MlKitPreparedFrame(
 class MlKitAiAssistant : AutoCloseable {
     private var labeler: ImageLabeler? = null
     private var faceDetector: FaceDetector? = null
-    private var closed = false
+    private val modelClients = AiModelClientCoordinator { closeModelClients() }
+
+    val isAcceptingNewFrames: Boolean
+        get() = modelClients.isAcceptingNewUses
 
     private fun ensureInitialized() {
-        if (closed) throw AiModelInitException("AI analyzer already closed")
+        if (modelClients.isClosed()) throw AiModelInitException("AI analyzer already closed")
         if (labeler != null && faceDetector != null) return
         try {
             val labelerOptions = ImageLabelerOptions.Builder()
@@ -58,7 +61,7 @@ class MlKitAiAssistant : AutoCloseable {
                 .build()
             faceDetector = FaceDetection.getClient(faceOptions)
         } catch (t: Throwable) {
-            close()
+            closeModelClients()
             throw AiModelInitException("ML Kit init failed: ${t.javaClass.simpleName}: ${t.message}", t)
         }
     }
@@ -111,7 +114,8 @@ class MlKitAiAssistant : AutoCloseable {
 
     /**
      * Starts the async label -> face chain. The supplied [job] owns exactly-once release of the
-     * media.Image and its FramePermit; callbacks are invoked after release.
+     * media.Image and its FramePermit; the model use lease is released only when the underlying
+     * final Task reaches success/failure/cancellation. Callbacks are invoked after release.
      */
     fun analyzeAsync(
         job: AiFrameJob,
@@ -122,10 +126,21 @@ class MlKitAiAssistant : AutoCloseable {
         onFailure: (failure: Throwable, expired: Boolean) -> Unit,
         onWatchdogExpired: (() -> Unit)? = null,
     ) {
+        if (!modelClients.tryBeginUse()) {
+            val error = AiModelInitException("AI model client is closing or closed")
+            job.finish(success = false, error = error, expired = false)
+            onFailure(error, false)
+            return
+        }
+        val leaseReleased = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun releaseModelUse() {
+            if (leaseReleased.compareAndSet(false, true)) modelClients.endUse()
+        }
         val prepared = try {
             ensureInitialized()
             prepareFrame(image, rotationDegrees)
         } catch (t: Throwable) {
+            releaseModelUse()
             val classified = when (t) {
                 is AiModelInitException -> t
                 is AiFrameInputException -> t
@@ -136,12 +151,14 @@ class MlKitAiAssistant : AutoCloseable {
             return
         }
         val labelerClient = labeler ?: run {
+            releaseModelUse()
             val error = AiModelInitException("labeler unavailable")
             job.finish(success = false, error = error, expired = false)
             onFailure(error, false)
             return
         }
         val faceClient = faceDetector ?: run {
+            releaseModelUse()
             val error = AiModelInitException("face detector unavailable")
             job.finish(success = false, error = error, expired = false)
             onFailure(error, false)
@@ -180,6 +197,7 @@ class MlKitAiAssistant : AutoCloseable {
                 }
             },
             onCompleted = { expired ->
+                releaseModelUse()
                 onCompleted(
                     MlKitFrameRaw(
                         labels = labels,
@@ -192,6 +210,7 @@ class MlKitAiAssistant : AutoCloseable {
                 )
             },
             onStageFailed = { stage, error, expired ->
+                releaseModelUse()
                 val classified = when (error) {
                     is AiFrameInferenceException -> error
                     is AiTaskCanceledException -> error
@@ -207,8 +226,12 @@ class MlKitAiAssistant : AutoCloseable {
         )
     }
 
-    override fun close() {
-        closed = true
+    /** Marks the model clients for close; actual close waits for in-flight chains to terminate. */
+    fun requestClose() {
+        modelClients.requestClose()
+    }
+
+    private fun closeModelClients() {
         try {
             labeler?.close()
         } catch (_: Throwable) {
@@ -219,6 +242,10 @@ class MlKitAiAssistant : AutoCloseable {
         }
         labeler = null
         faceDetector = null
+    }
+
+    override fun close() {
+        requestClose()
     }
 
     companion object {

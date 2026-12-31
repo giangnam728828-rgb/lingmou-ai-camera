@@ -29,12 +29,15 @@ import androidx.core.content.ContextCompat
 import com.lingmou.aicamera.ai.AiAnalysisRunner
 import com.lingmou.aicamera.ai.AiFrameContext
 import com.lingmou.aicamera.ai.AiFailurePolicy
+import com.lingmou.aicamera.ai.AiFrameFailureKind
+import com.lingmou.aicamera.ai.AiFrameFailureLedger
 import com.lingmou.aicamera.ai.AiFrameGate
 import com.lingmou.aicamera.ai.AiFrameHandoff
 import com.lingmou.aicamera.ai.AiFrameInferenceException
 import com.lingmou.aicamera.ai.AiFrameInputException
 import com.lingmou.aicamera.ai.AiFrameJob
 import com.lingmou.aicamera.ai.AiModelInitException
+import com.lingmou.aicamera.ai.AiReaderRegistry
 import com.lingmou.aicamera.ai.AiTaskCanceledException
 import com.lingmou.aicamera.ai.AiTaskChainRunner
 import com.lingmou.aicamera.ai.AiResourceGuard
@@ -80,6 +83,8 @@ class Camera2Engine(
         watchdogScheduler = ScheduledWatchdogScheduler,
     )
     private val aiFailurePolicy = AiFailurePolicy()
+    private val aiFailureLedger = AiFrameFailureLedger(aiFailurePolicy) { aiGate.currentGeneration() }
+    private val aiReaderRegistry = AiReaderRegistry<ImageReader>()
 
     @Volatile
     private var listener: CameraEngine.Listener? = null
@@ -112,8 +117,6 @@ class Camera2Engine(
     private var aiReconfigurePending = false
     @Volatile
     private var aiRunnerGeneration = -1L
-    private var activeAiFrameJob: AiFrameJob? = null
-    private var deferredAiReaderClose: ImageReader? = null
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -609,11 +612,12 @@ class Camera2Engine(
         try {
             aiExecutor.execute {
                 try {
-                    aiAssistant.close()
+                    aiAssistant.requestClose()
                 } catch (_: Throwable) {
                 }
             }
         } catch (_: Throwable) {
+            aiAssistant.requestClose()
         }
         aiExecutor.shutdown()
     }
@@ -821,6 +825,12 @@ class Camera2Engine(
             } else {
                 try {
                     val aiReader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
+                    aiReaderRegistry.register(aiReader) {
+                        try {
+                            aiReader.setOnImageAvailableListener(null, null)
+                        } catch (_: Throwable) {
+                        }
+                    }
                     aiReader.setOnImageAvailableListener({ r -> onAnalysisImageAvailable(r, g) }, handler)
                     analysisReader = aiReader
                 } catch (_: Throwable) {
@@ -1028,12 +1038,19 @@ class Camera2Engine(
         var handedOff = false
         try {
             if (!aiEnabled || !aiPlan.aiAvailable || !aiSessionIncludesAnalysis) return
+            if (!aiAssistant.isAcceptingNewFrames) return
             if (g != generation || aiAnalysisReader !== reader) return
             val caps = capabilities ?: return
             val size = analysisSize ?: return
             if (previewViewportWidth <= 0 || previewViewportHeight <= 0) return
+            // Retain this reader for one frame; finishFrame() below always releases the retain.
+            if (!aiReaderRegistry.beginFrame(reader)) return
             val generationNow = aiGate.currentGeneration()
-            val permit = aiGate.tryAcquire(generationNow) ?: return
+            val permit = aiGate.tryAcquire(generationNow)
+            if (permit == null) {
+                aiReaderRegistry.finishFrame(reader)
+                return
+            }
             val frameGeneration = permit.generation
             val context = AiFrameContext(
                 viewWidth = previewViewportWidth,
@@ -1053,9 +1070,8 @@ class Camera2Engine(
                 resource = image,
                 permit = permit,
                 gate = aiGate,
-                releaseAction = { releaseDeferredAiReader(readerForJob) },
+                releaseAction = { finishAiReaderAfterFrame(readerForJob) },
             )
-            activeAiFrameJob = job
             val submitted = AiFrameHandoff.trySubmit(aiExecutor, job) {
                 if (!aiGate.isCurrent(frameGeneration)) {
                     // Stale generation: no UI update, but resources are still released exactly once.
@@ -1072,7 +1088,7 @@ class Camera2Engine(
                     rotationDegrees = sensorOrientation,
                     chainRunner = aiTaskChainRunner,
                     onCompleted = { raw, expired ->
-                        aiFailurePolicy.onSuccess()
+                        aiFailureLedger.onFrameSuccess(frameGeneration, expired)
                         if (expired || !aiGate.isCurrent(frameGeneration)) return@analyzeAsync
                         val analysis = aiRunner.analyze(
                             labels = raw.labels,
@@ -1092,17 +1108,16 @@ class Camera2Engine(
                         }
                     },
                     onFailure = { failure, expired ->
-                        onAiFrameFailure(g, failure, expired)
+                        onAiFrameFailure(g, frameGeneration, failure, expired)
                     },
                     onWatchdogExpired = {
                         // The underlying task may still be running; never close the Image here.
-                        onAiWatchdogExpired(g)
+                        onAiWatchdogExpired(g, frameGeneration)
                     },
                 )
             }
             if (!submitted) {
                 // RejectedExecutionException: AiFrameHandoff already closed image and permit.
-                activeAiFrameJob = null
             }
         } finally {
             if (!handedOff) {
@@ -1111,14 +1126,20 @@ class Camera2Engine(
         }
     }
 
-    private fun onAiFrameFailure(g: Int, failure: Throwable, expired: Boolean) {
-        val degrade = when (failure) {
-            is AiModelInitException -> aiFailurePolicy.onModelInitFailed()
-            is AiFrameInputException -> aiFailurePolicy.onFrameInputFailed()
-            is AiFrameInferenceException, is AiTaskCanceledException ->
-                aiFailurePolicy.onFrameInferenceFailed()
-            else -> aiFailurePolicy.onFrameInferenceFailed()
+    private fun onAiFrameFailure(
+        g: Int,
+        frameGeneration: Long,
+        failure: Throwable,
+        expired: Boolean,
+    ) {
+        val kind = when (failure) {
+            is AiModelInitException -> AiFrameFailureKind.MODEL_INIT
+            is AiFrameInputException -> AiFrameFailureKind.FRAME_INPUT
+            is AiFrameInferenceException -> AiFrameFailureKind.FRAME_INFERENCE
+            is AiTaskCanceledException -> AiFrameFailureKind.TASK_CANCELED
+            else -> AiFrameFailureKind.UNKNOWN
         }
+        val degrade = aiFailureLedger.onFrameFailure(frameGeneration, expired, kind)
         if (!degrade) return
         val reason = when (failure) {
             is AiModelInitException -> "AI 模型初始化失败：${failure.message}"
@@ -1132,10 +1153,10 @@ class Camera2Engine(
         }
     }
 
-    private fun onAiWatchdogExpired(g: Int) {
+    private fun onAiWatchdogExpired(g: Int, frameGeneration: Long) {
         // Repeated watchdog expiration is a confirmed failure pattern; one expiration only drops
         // the result and leaves the model/session alive until the underlying task completes.
-        if (!aiFailurePolicy.onWatchdogExpired()) return
+        if (!aiFailureLedger.onWatchdogExpired(frameGeneration)) return
         handler.post {
             if (g == generation) {
                 onAiModelUnavailable(g, "AI 推理连续超时，已降级为传统相机")
@@ -1143,17 +1164,17 @@ class Camera2Engine(
         }
     }
 
-    private fun releaseDeferredAiReader(reader: ImageReader) {
-        val pending = deferredAiReaderClose
-        if (pending === reader) {
-            deferredAiReaderClose = null
+    /**
+     * Frame terminal callback. Normal completion returns on the camera thread and must not close
+     * the current ACTIVE reader; only a reader explicitly deferred by session rebuild is closed.
+     * If the engine/camera thread is already gone, the registry still closes exactly once so the
+     * reader cannot leak.
+     */
+    private fun finishAiReaderAfterFrame(reader: ImageReader) {
+        val posted = cameraThread.post {
+            aiReaderRegistry.finishFrame(reader)
         }
-        try {
-            reader.setOnImageAvailableListener(null, null)
-            reader.close()
-        } catch (_: Throwable) {
-        }
-        if (activeAiFrameJob?.isFinished() == true) activeAiFrameJob = null
+        if (!posted) aiReaderRegistry.finishFrame(reader)
     }
 
     private fun onAiModelUnavailable(g: Int, message: String) {
@@ -1410,25 +1431,12 @@ class Camera2Engine(
         val aiReader = aiAnalysisReader
         aiAnalysisReader = null
         if (aiReader != null) {
-            try {
-                aiReader.setOnImageAvailableListener(null, null)
-            } catch (_: Throwable) {
-            }
-            val job = activeAiFrameJob
-            if (job == null || job.isFinished()) {
-                // No inference is reading this reader; safe to close now.
-                try {
-                    aiReader.close()
-                } catch (_: Throwable) {
-                }
-            } else {
-                // An in-flight ML Kit chain may still reference an acquired Image. Do not close the
-                // reader underneath it; AiFrameJob.releaseAction closes it after the underlying
-                // task succeeds/fails/is canceled. The frame generation above already invalidates
-                // any UI result.
-                deferredAiReaderClose = aiReader
-            }
+            // Registry owns the exact state transition: close immediately when idle, defer when an
+            // ML Kit chain still owns an acquired Image. Deferred readers are matched by identity
+            // and closed once by finishAiReaderAfterFrame after the last associated frame ends.
+            aiReaderRegistry.deactivate(aiReader)
         }
+        aiReaderRegistry.closeAllDeferred()
     }
 
     private fun teardownPreviewSurface() {
