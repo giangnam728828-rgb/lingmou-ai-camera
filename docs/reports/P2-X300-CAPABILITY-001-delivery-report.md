@@ -275,9 +275,96 @@ CI 运行：Android CI **`52906494923`**（PR 事件，success）；运行页面
 
 ---
 
-## 9. 审计与合并状态
+## 9. P2-AUDIT-FIX-002 修正记录（AF 触发帧边界，当前有效版本）
+
+### 9.1 修正提交与 CI
+
+- 修正提交：`44bfe6d4a5b04d72e006a3ed1be3eab30bc1ea16`（`fix(p2): bind AF verdicts to trigger frame boundary numbers`）
+- 父提交：`1598764b51b12ff3f838c9b774776bf7b28f61cd`；分支：`feat/p2-x300-capability-probe`；PR #2 保持 open、未合并
+- 修改文件：
+  - 修改 `camera-probe/src/main/java/com/lingmou/aicamera/probe/CameraRuntimeTester.kt`（仅 `runAfTest` 的 AF 触发/监听/判定部分）
+  - 新增 `camera-probe/src/main/java/com/lingmou/aicamera/probe/AfFrameBoundaryTracker.kt`
+  - 新增 `camera-probe/src/test/java/com/lingmou/aicamera/probe/AfFrameBoundaryTrackerTest.kt`（10 条单测）
+- 未修改 `app/**`、`applicationId`、Gradle/Kotlin/AGP/依赖、`main`、Secret Scan 策略、其他非 AF 功能
+- CI（修正提交 `44bfe6d`）：
+
+| 工作流 | 事件 | 运行编号 | 结果 |
+|---|---|---|---|
+| Android CI | pull_request | `52908110990` | success |
+| Android CI | push | `52908105096` | success |
+| Secret Scan | pull_request | `52908110956` | success |
+| Secret Scan | push | `52908105209` | success |
+
+PR 必需检查 `build`、`gitleaks` 均通过。
+
+### 9.2 修正内容（仅 F-02 AF 帧边界）
+
+| 项目 | 修正 |
+|---|---|
+| 触发帧识别 | 单次 `session.capture(triggerRequest, triggerCallback, ...)` 使用独立 `triggerCallback`；其 `onCaptureStarted(session, request, timestamp, frameNumber)` 记录该 START 请求的真实帧号作为 AF trigger frame boundary（`afTriggerFrameBoundary`）。若 `onCaptureStarted` 未送达，同一 trigger 请求的 `onCaptureCompleted` 帧号也可作为边界证据并记录 `boundarySource`。 |
+| 结果归属 | 新增纯 Kotlin `AfFrameBoundaryTracker`：持续记录预览与触发请求的全部 `CaptureResult`（`observedStates`），但只有 `frameNumber >= triggerFrameBoundary`（含触发帧本身）的结果计入 `postTriggerStates` 并允许产生终态；旧实现仅用 `triggerIssued` 布尔值判断先后，已移除。 |
+| 触发前结果 | 触发帧边界尚未确定时收到的任何结果、边界之前帧号的延迟预览结果、缺失或非法帧号（`null` / 负值）的结果，均只记录不参与判定；迟到结果不会在边界确定后被追溯提升。 |
+| 终态判定 | 仅接受边界帧及之后帧的 `FOCUSED_LOCKED`（success）或 `NOT_FOCUSED_LOCKED`（failed），记录 `terminalAfState`、`terminalFrame`、`terminalOrigin`；重复或乱序终态不覆盖首个已接受判定。 |
+| 触发无效 | 触发请求未产生有效边界或结果（无 `onCaptureStarted` 且无 trigger `CaptureResult`，或 trigger `onCaptureFailed`）时返回 `failed`、`errorType=AfTriggerNotObserved`、`timedOut=true`（未被设备拒绝时），明确标记未验证，不假造终态。 |
+| 连续 AF | 保留 `continuous_scanning`：仅当所选模式为 `CONTINUOUS_PICTURE`/`CONTINUOUS_VIDEO` 且边界之后观察到扫描状态时记录，不声称锁定成功；否则 `timeout`。 |
+| 约束保持 | 仍仅发送一次 `CONTROL_AF_TRIGGER=START`（单次 `capture`）；重复预览请求不包含 `AF_TRIGGER`；`requestValues/requestStatus` 与既有 Key 规范名校验逻辑未改。 |
+| 诊断字段 | `notes` 新增 `afTriggerFrameBoundary`、`boundarySource`、`triggerStartFrame`、`triggerResultFrame`、`triggerResultFrameMismatch`、`postTriggerAfStates`、`terminalFrame`、`ignoredBeforeBoundary`、`ignoredMissingFrameNumber`、`ignoredBeforeBoundaryEstablished`。 |
+
+### 9.3 单元测试
+
+新增 `AfFrameBoundaryTrackerTest`（10 条）：
+
+1. 触发帧未确定时，预览 `FOCUSED_LOCKED` 不能宣称完成（`Outcome.TRIGGER_NOT_OBSERVED`）。
+2. 边界之前的 `FOCUSED_LOCKED` / `NOT_FOCUSED_LOCKED` 被拒绝，记入 `ignoredBeforeBoundary`。
+3. 触发帧本身的终态被接受（`terminalFrame == boundary`）。
+4. 触发帧之后的 `FOCUSED_LOCKED` 被接受，`Outcome.SUCCESS`。
+5. 触发帧之后的 `NOT_FOCUSED_LOCKED` 判 `Outcome.FAILED`。
+6. 只有扫描状态时连续模式得 `CONTINUOUS_SCANNING`、非连续模式得 `TIMEOUT`，永不为 `SUCCESS`；触发前扫描不计入。
+7. 缺失 / 负帧号不归属触发之后；边界确定前的预览结果不追溯；乱序与重复终态不覆盖首个判定。
+8. 无 `onCaptureStarted` 时 trigger 自身 `CaptureResult` 可建立边界；边界前结果仍被拒绝。
+9. 重复 `START` 不替换首个边界；帧号不一致记录 `triggerResultFrameMismatch`；非法起始帧号被忽略。
+10. 无任何 trigger 启动/结果时保持 `TRIGGER_NOT_OBSERVED`，不产生终态。
+
+合计 `:camera-probe` 单测 **46 条全部通过**（AfFrameBoundaryTracker 10、CapabilityMapper 14、JsonWriter 5、ProbeMarkdown 4、ProbeReportSerialization 8、TimeoutRaceGuard 5），0 失败 / 0 跳过 / 0 错误。本地完整验证命令 exit 0（131 tasks），`:camera-probe` Lint `No issues found`，`:app` 0 文件变更。
+
+### 9.4 重新生成的诊断 APK 与 Artifact（当前有效，取代 9.5 及第 8 节版本）
+
+CI 运行：Android CI **`52908110990`**（PR 事件，success）；运行页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52908110990
+
+| Artifact | ID | 压缩包大小 | 到期时间（UTC） | 内容 |
+|---|---|---|---|---|
+| `lingmou-camera-probe-debug-apk` | `18306551304` | 8,519,289 字节 | 2027-01-14 05:24:59 | `camera-probe-debug.apk`（24,520,882 字节） |
+| `camera-probe-test-lint-reports` | `18305927716` | 40,335 字节 | 2027-01-14 05:25:01 | 诊断单测 XML/HTML、Lint HTML/TXT |
+| `lingmou-debug-apks` | `18306895483` | 9,214,379 字节 | 2027-01-14 05:24:54 | 正式 APP APK 与测试 APK（原 Artifact 正常） |
+| `test-lint-reports` | `18305768132` | 30,204 字节 | 2027-01-14 05:24:57 | 正式 APP 单测与 Lint 报告 |
+
+**P2-AUDIT-FIX-002 诊断 APK 实测**（从 Artifact `18306551304` 解压）：
+
+| 文件 | 大小（字节） | SHA-256 |
+|---|---|---|
+| `camera-probe-debug.apk` | 24,520,882 | `77f12a5d16d7732355108e28ff80396a8cdb7a45957e16c4257eeac148681015` |
+
+- Artifact zip SHA-256：`3d6223b66f34b5b278333c3be5b82e1e32e7ec5559baf92a39bab17ea891f2b8`；报告 zip SHA-256：`0814400b14ea20e5d1b87f2a91502aeeb9de6b7d4df3e7ac7519dfb94626bbcd`
+- 下载：`gh run download 52908110990 -n lingmou-camera-probe-debug-apk`；API：`GET https://api.github.com/repos/giangnam728828-rgb/lingmou-ai-camera/actions/artifacts/18306551304/zip`
+- `aapt2` 实测：包名 `com.lingmou.aicamera.probe`、应用名“灵眸相机能力诊断”、权限仅 `CAMERA`（无 `INTERNET`）
+- CI 测试：诊断模块单测 **46 条全部通过**；诊断 Lint `0 errors, 1 warning`（`OldTargetApi`）；正式 APP 单测 1 条通过、Lint `0 errors, 28 warnings`
+
+### 9.5 诊断 APK 版本对照（防止误用）
+
+| 版本 | 提交 | CI 运行 | Artifact（ID / 压缩包大小） | APK 大小（字节） | APK SHA-256 | 诊断单测 | 状态 |
+|---|---|---|---|---|---|---|---|
+| 初版（修正前） | `8338e43` | `52904086629` | `18303229949` / 8,500,450 | 24,488,114 | `8c2063a318d37f473b7ddcac22e58a9ddb29e467872c0c93a2b8d5a22c0a5f7e` | 25 | 已被取代 |
+| P2-AUDIT-FIX-001 | `4141d03` | `52906494923` | `18305532041` / 8,513,964 | 24,520,882 | `40f15aef571faffdcd371f344ea03162bb87f7d0ee57e0c3c2ce88d66df68e66` | 36 | 已被取代 |
+| **P2-AUDIT-FIX-002（当前有效）** | `44bfe6d` | `52908110990`（PR）/ `52908105096`（push） | `18306551304` / 8,519,289 | 24,520,882 | `77f12a5d16d7732355108e28ff80396a8cdb7a45957e16c4257eeac148681015` | 46 | 等待主管 AI 再次独立审计 |
+
+> 真机检测必须使用 **P2-AUDIT-FIX-002** 版本 APK（SHA-256 `77f12a5d…`）。更早版本的 APK 均不得用于真机验收。真机未执行项目仍与第 6 节相同，全部未验证；`connectedDebugAndroidTest` 未执行。
+
+---
+
+## 10. 审计与合并状态
+
 
 
 - 代码与文档提交在 `feat/p2-x300-capability-probe`，PR 目标为 `main`；`main` 未被直接修改，PR 未合并。
-- 状态：已按 P2-AUDIT-FIX-001 修正 F-01～F-05，**待主管 AI 再次独立审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
+- 状态：已在 P2-AUDIT-FIX-001（F-01～F-05）基础上按 P2-AUDIT-FIX-002 修正 F-02 的 AF 触发帧边界问题，**待主管 AI 再次独立审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
 - 只有取得真实 vivo X300 Pro 导出的诊断报告（使用修正版 APK）并经主管 AI 审计通过后，才允许进入 P3 Camera2 正式引擎开发。
