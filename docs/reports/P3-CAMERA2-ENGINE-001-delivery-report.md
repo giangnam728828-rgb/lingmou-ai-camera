@@ -4,8 +4,9 @@
 - 开发分支：`feat/p3-camera2-engine`
 - `main` 基线 SHA：`dacaeb1b11b67cd845f216f793a02aa9b20a23be`
 - 初始代码提交 SHA：`49c355548f217d2ca62ead8525e377d6775308e2`
-- P3-AUDIT-FIX-001 修复提交 SHA（当前有效代码）：`68cf12185f951060689474e8d523bd8f9cdd8a00`（`fix(p3): add preview transform matrix, verify MediaStore publish and refine route failure classification`）
-- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效 APK/CI 见第 7 节
+- P3-AUDIT-FIX-001 修复提交 SHA：`68cf12185f951060689474e8d523bd8f9cdd8a00`
+- P3-DEVICE-FIX-001 修复提交 SHA（当前有效代码）：`c9c4b96ee0a898ea845e2d9344488d9a61a7ee64`（`fix(p3): align preview transform with platform sensor rotation and isolate diagnostics ui`）
+- 最新 head：包含本报告更新的文档提交（最新 head 与 CI 见 PR #3）；当前有效 APK/CI 见第 8 节
 - PR：#3 https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/3（open，未合并，等待主管 AI 独立审计）
 - 基线核对：`git fetch origin` 后 `origin/main = dacaeb1b11b67cd845f216f793a02aa9b20a23be`，与任务书一致；P2 / PR #2 未改动、未合并、未 cherry-pick
 
@@ -349,7 +350,119 @@ Debug APK 与 AndroidTest APK 均构建成功；AndroidTest 仅编译，未执�
 
 ---
 
-## 8. 结论
+## 8. P3-DEVICE-FIX-001 真机预览方向、比例与诊断 UI 修复（当前有效版本）
+
+### 8.1 基线核对与根因
+
+- 执行前核对：分支 `feat/p3-camera2-engine`，HEAD `e183e7be6342f038fa5cef03a24370e04c8a5ee0`，`origin/main = dacaeb1b11b67cd845f216f793a02aa9b20a23be`，PR #3 open/未合并，PR #2 open/未合并，工作区干净；与任务书一致。
+- **真机症状**：vivo X300 Pro 竖屏预览横向显示、比例压缩/拉伸；普通拍摄界面出现物理摄像头路由诊断面板与开发字段。
+- **根因（F-01/F-02）**：Android Camera2 在 TextureView 上会先按 `SENSOR_ORIENTATION` 将输出缓冲区旋转到设备自然方向（平台已完成传感器方向旋转），应用只需再补偿 `Display Rotation`。P3-AUDIT-FIX-001 的矩阵把 `SENSOR_ORIENTATION` 再次叠加到平台已对齐的内容上，形成双重旋转，导致竖屏横向/拉伸；同时 `textureViewMatrix` 用原始 buffer 尺寸而非平台对齐后的 source 尺寸推导，矩阵与实际显示映射不一致。
+- **根因（F-04）**：诊断按钮与 `PhysicalRoutePanel` 直接放在普通拍摄界面底部，且物理路由结果通过全局 `message` 显示在普通拍摄状态栏。
+
+### 8.2 修改文件清单（相对 e183e7b）
+
+| 状态 | 文件 | 说明 |
+|---|---|---|
+| M | `app/src/main/java/com/lingmou/aicamera/camera/PreviewTransform.kt` | 按平台语义重写：source 尺寸（sensor 90/270 交换）、display 补偿=`-displayRotation`、前摄镜像、等比 Center Crop、buffer↔source↔view 双向矩阵、TextureView 矩阵与触摸逆变换 |
+| M | `app/src/main/java/com/lingmou/aicamera/camera/Camera2Engine.kt` | 触摸对焦继续使用统一逆变换；移除会显示在普通拍摄界面的物理路由诊断消息 |
+| M | `app/src/main/java/com/lingmou/aicamera/ui/camera/CameraScreen.kt` | 移除“诊断”按钮、物理路由面板、普通界面的 camera ID 显示；改为长按应用标题打开独立诊断页；保留预览/EV/变焦/切换/快门/状态反馈 |
+| M | `app/src/main/java/com/lingmou/aicamera/ui/camera/CameraViewModel.kt` | 物理路由测试不再向普通拍摄状态写入诊断消息，仍维护诊断状态供独立诊断页使用 |
+| A | `app/src/main/java/com/lingmou/aicamera/ui/camera/CameraDiagnostics.kt` | 独立开发诊断页：物理 ID/路由结果/失败阶段/测试按钮/返回；仅在此展示 session/preview/jpeg/saved/physicalResult 等诊断字段 |
+| M | `app/src/test/java/com/lingmou/aicamera/camera/PreviewTransformTest.kt` | 重写为 16 条新语义测试：0/90/180/270、前后摄镜像、16:9/4:3、TextureView 矩阵一致性、触摸正逆向、切换、边界、无效输入 |
+| M | `app/src/androidTest/java/com/lingmou/aicamera/CameraUiTest.kt` | 新增普通界面不显示诊断面板/字段、长按标题进入诊断、诊断页仍可执行测试、空状态等 UI 测试（仅编译，未执行） |
+| M | `README.md` | 更新预览变换说明与长按标题进入诊断页入口 |
+| M | `docs/reports/P3-CAMERA2-ENGINE-001-delivery-report.md` | 本节记录 |
+
+未修改 `CameraScreen` 之外的架构主体、`Camera2Engine` 生命周期/状态机/拍照/AF 主体、Manifest 权限、Gradle/依赖版本、`main`、P2/PR #2、CI 工作流；未引入 CameraX/隐藏 API/P4 功能。
+
+### 8.3 F-01/F-02/F-03 实现说明
+
+- **平台对齐 + Display 补偿模型**：
+  - `sourceWidth × sourceHeight`：`sensorOrientation ∈ {90,270}` 时交换为 `bufferHeight × bufferWidth`（平台已将缓冲对齐自然方向），`0/180` 时不交换。
+  - `displayCompensationDegrees = normalize(-displayRotationDegrees)`（display 90 → 270 = 逆时针 90°），只对平台对齐后的 source 应用；竖屏自然方向 display 0 时该旋转为 0，TextureView 矩阵退化为等比缩放/居中裁剪（尺寸匹配时为 identity），不再重复叠加传感器旋转。
+  - 前摄镜像在显示空间（旋转、缩放后）沿视口垂直中轴水平翻转，不依赖旋转方向。
+  - `scale = max(viewW/orientedW, viewH/orientedH)`（oriented 为 source 经 display 补偿后的宽高），统一缩放、**Center Crop**、无任何非等比拉伸；16:9、4:3 等不同 buffer/视口比例均由同一公式处理。
+  - `textureViewMatrix = defaultStretch⁻¹ ∘ sourceToView`，其中 defaultStretch 为平台 source 默认拉伸填满视图的映射；`CameraPreview` 将该矩阵传入 `TextureView.setTransform()`。
+  - 触摸映射：`viewToBuffer = bufferToSource⁻¹ ∘ sourceToView⁻¹`，把点击视口像素逆变换到原始 sensor buffer，再映射到 active array；与 `CameraPreview` 显示使用同一 `PreviewTransformCalculator.compute`。
+  - `CameraPreview` 在 Surface 创建、`onSurfaceTextureSizeChanged`、Compose 尺寸变化、相机切换（sensor/frontFacing 参数变化）、屏幕方向变化（`DisplayListener` → 状态/参数变化）与 `AndroidView.update` 时更新矩阵；`Camera2Engine` 同步接收 display rotation 与预览视口尺寸，AF 触摸最终使用同一变换。
+  - JPEG 尺寸选择与 JPEG 方向计算未通过修改拍照尺寸来规避预览问题；`computeJpegOrientation` 保留原有方向公式。
+- **测试结果**：`PreviewTransformTest` **16/16 通过**，覆盖后摄 0/90/180/270（含自然竖屏 identity 断言）、前摄各方向镜像、16:9/4:3 与横竖视口 Center Crop/等比缩放、TextureView 矩阵与 sourceToView 一致性、buffer↔view↔sensor 正逆向、竖屏点击角落映射、前摄镜像逆映射、方向切换重算与一致性、边界与无效尺寸；`TouchFocusMapperTest` 5/5 通过。
+
+### 8.4 F-04/F-05 实现说明与 UI 测试
+
+- 普通拍摄界面只保留：实时预览、曝光补偿、变焦、前后摄切换、快门、必要的拍摄状态/错误反馈；移除了“诊断”按钮、物理路由面板、物理 ID/物理字段、普通界面 camera ID 展示，以及物理路由测试状态写入普通消息栏的路径。
+- 独立开发诊断入口：普通拍摄界面**长按左上角“灵眸相机”标题区域**打开全屏 `CameraDiagnosticsScreen`（不占用普通拍摄控件）；诊断页显示逻辑相机 ID、物理 ID 列表、结果字段（session/preview/jpeg/saved/physicalResult/stage/type/error）与逐 ID“测试”按钮、返回拍摄按钮；物理路由测试底层能力保持不变（`PhysicalRouteTester` 未删除）。
+- UI 测试（仅编译，`connectedDebugAndroidTest` 未执行）：
+  - `previewingStateShowsPreviewAndCameraControlsWithoutDiagnostics`：断言普通拍摄界面存在预览/快门/切换/变焦/EV，且不存在 `physical-route-panel`、`physical-route-test-*`、诊断文字、`physicalResult`/`session` 字段与 camera ID 文本。
+  - `longPressOnAppTitleOpensIsolatedDiagnosticsEntry`：长按标题触发独立诊断入口。
+  - `diagnosticsScreenDisplaysRouteDetailsAndRunsTests`、`diagnosticsScreenEmptyStateAndTestingIndicator`：诊断页展示路由字段、可触发测试、返回与空状态提示。
+
+### 8.5 本地验证与 CI
+
+- 执行：
+  ```bash
+  ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest \
+    --continue --stacktrace --no-daemon
+  git diff --check
+  ```
+  结果：exit 0（80 actionable tasks）；`git diff --check` exit 0。
+- JVM 单测 **76/76 通过**：PreviewTransform 16、PhotoSaver 10、CameraAfTracker 10、CameraCatalog 6、CameraControlMath 5、CameraSizeSelector 6、CameraStateMachine 6、PhysicalRoute 7、ResourceRaceGuard 4、TouchFocusMapper 5、ProjectIdentity 1；0 失败 / 0 跳过。
+- Lint：本地 `0 errors, 3 warnings`（3 条 `ui-test-manifest 1.7.5 → 1.7.6` 既有依赖提示）；CI `0 errors, 28 warnings`；无新增严重错误。
+- AndroidTest 源码（`MainActivityTest` 1 条 + `CameraUiTest` 10 条）随 `assembleDebugAndroidTest` 编译成功；**未执行 `connectedDebugAndroidTest`，不得视为 UI 真机测试通过**。
+- 代码提交 `c9c4b96` 的 CI：
+
+| 工作流 | 事件 | 运行编号 | 结果 |
+|---|---|---|---|
+| Android CI | pull_request | `52925810095` | success |
+| Android CI | push | `52925804248` | success |
+| Secret Scan | pull_request | `52925810108` | success |
+| Secret Scan | push | `52925804138` | success |
+
+- 产物（run `52925810095`）：
+
+| Artifact | ID | 压缩包大小 | 到期（UTC） | 内容 |
+|---|---|---|---|---|
+| `lingmou-debug-apks` | `18312913505` | 9,392,463 字节 | 2027-01-14 07:47:03 | `app-debug.apk`、`app-debug-androidTest.apk` |
+| `test-lint-reports` | `18313677174` | 55,964 字节 | 2027-01-14 07:47:05 | JVM 测试报告、Lint 报告 |
+
+- 下载：`gh run download 52925810095 -n lingmou-debug-apks`
+- **当前有效 Debug APK**：`app-debug.apk` **24,586,620 字节**，SHA-256 **`5af2e7f6e62b229b0b1d9a3293c29963c2a0f78d7f0626c27bd0b690d41a06cb`**
+- `app-debug-androidTest.apk`：2,163,736 字节，SHA-256 `e8f0e52c9f026226c99062e221bb84723eb7c6737daf9e92ffae80130140094b`
+- `lingmou-debug-apks` zip SHA-256：`acd38dbd8a1e6d9e8c908e75749be42f1420337c6319c24974ebdf6df985c98a`
+- `test-lint-reports` zip SHA-256：`0eb3cabb9f3c14d7e76accc6b26169ff0b159b371b66da0f600cfafd23c7bf61`
+- `aapt2`：包名 `com.lingmou.aicamera`，权限仅 `CAMERA`（无 INTERNET/存储权限）
+
+### 8.6 vivo X300 Pro 真机验收状态（本次全部未执行）
+
+**编码 AI 未连接 vivo X300 Pro，以下 R01～R12 对本修复版本均为 `NOT_TESTED`，无真机截图/证据；不得宣称预览方向/比例问题已在真机解决。**
+
+| 编号 | 测试项目 | 状态 | 验收要求 |
+|---|---|---|---|
+| R01 | 竖屏后摄预览方向 | NOT_TESTED | 预览方向正确 |
+| R02 | 竖屏无非等比拉伸 | NOT_TESTED | 圆形/文字不变形 |
+| R03 | 主体比例正常 | NOT_TESTED | 画面主体比例正常 |
+| R04 | 横屏预览方向 | NOT_TESTED | 横屏方向正确 |
+| R05 | 横屏恢复竖屏 | NOT_TESTED | 恢复正常 |
+| R06 | 前摄方向与镜像 | NOT_TESTED | 前置方向/镜像正常 |
+| R07 | 触摸对焦位置 | NOT_TESTED | 对焦框/焦点落点一致 |
+| R08 | 切换镜头后预览 | NOT_TESTED | 前后摄切换预览正常 |
+| R09 | JPEG 方向 | NOT_TESTED | 拍摄结果方向正确 |
+| R10 | JPEG 比例与分辨率 | NOT_TESTED | 比例/分辨率正确 |
+| R11 | 普通界面无诊断面板 | NOT_TESTED（仅编译 UI 测试） | 不显示物理路由面板/字段 |
+| R12 | 独立诊断入口可测试 | NOT_TESTED（仅编译 UI 测试） | 长按标题进入诊断页并执行物理路由测试 |
+
+- 需用户安装新 APK（SHA-256 `5af2e7f6…`）实测并附截图证据；`connectedDebugAndroidTest` 未执行。
+- 真机未验证前，P3-Core/P3-MultiCamera 仍不能标记验收通过；只能标记为“待主管 AI 审计 + 待真机复测”。
+
+### 8.7 状态与边界
+
+- `main` 未修改（`dacaeb1…`）；P2 分支与 PR #2 未修改（head `a12084c…`，open）；PR #3 保持 open、未合并。
+- 未引入 CameraX、隐藏 API、厂商私有标签或 P4 功能；未改 Manifest 权限与依赖版本。
+- 当前无已知未解决代码问题；真机验证与独立审计仍待完成；建议项（物理路由报告 SAF/分享导出）仍未实现。
+
+---
+
+## 9. 结论
 
 - P3-Core（Camera2 基础引擎与相机页面）：代码、JVM 单元测试、Lint、Debug/AndroidTest APK 构建与 CI 已完成；**真机验收未执行（not_tested）**。
 - P3-MultiCamera（物理路由）：诊断实现已完成；**物理 ID 2/3/4 均未验证（not_tested）**。
