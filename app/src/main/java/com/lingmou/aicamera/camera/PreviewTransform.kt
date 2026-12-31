@@ -57,19 +57,22 @@ data class AffineMatrix(
  * Unified preview transform for Camera2 + TextureView, shared by display rendering and touch
  * focus mapping.
  *
- * Platform behavior (Android Camera2 on TextureView):
- * - Surface/TextureView apply the camera transform carried by the stream: the raw buffer is rotated
- *   clockwise by SENSOR_ORIENTATION to the device natural orientation. That platform-aligned image
- *   is called "source" (dimensions sourceWidth x sourceHeight, swapped vs raw buffer when
- *   sensorOrientation is 90/270).
+ * Platform behavior (Android Camera2 + TextureView, official Camera preview documentation):
+ * - Surface/TextureView apply the camera transform carried by the stream and align the raw buffer
+ *   with the device's natural orientation ("source", dimensions sourceWidth x sourceHeight,
+ *   swapped vs raw buffer when sensorOrientation is 90/270):
+ *   - Back camera: rotate buffer CLOCKWISE by SENSOR_ORIENTATION.
+ *   - Front camera: rotate buffer COUNTER-CLOCKWISE by SENSOR_ORIENTATION (equivalently clockwise
+ *     by 360 - SENSOR_ORIENTATION; e.g. 270 -> 90 clockwise).
+ *   The app must not apply the sensor rotation again.
  * - Camera2 OutputConfiguration defaults to MIRROR_MODE_AUTO: for a front-facing camera the camera
  *   transform additionally mirrors the source horizontally in natural orientation (after the sensor
  *   rotation). SurfaceView/TextureView apply this automatically via the SurfaceTexture transform.
- *   Consequently the app must NOT mirror front preview again; doing so would cancel the platform
- *   mirror (double mirror) and desynchronise touch mapping from what is actually displayed.
- * - TextureView does NOT compensate for Display Rotation. The app rotates the source by
- *   -displayRotation degrees (display compensation) around the view center. Mirroring already lives
- *   in the source, so the app's display transform is identical for front and back.
+ *   The platform mirror is counted exactly once; the app must not mirror front preview again.
+ * - TextureView does NOT compensate for Display Rotation or aspect ratio. The app rotates the
+ *   source by -displayRotation degrees (display compensation) around the view center and applies a
+ *   uniform center-crop scale. Mirroring already lives in the source, so the app's display transform
+ *   is identical for front and back.
  * - Default TextureView stretches the source to fill the view; [textureViewMatrix] corrects that
  *   with a uniform center-crop scale/rotation.
  *
@@ -153,17 +156,20 @@ object PreviewTransformCalculator {
         normalizeDegrees(-normalizeDegrees(displayRotationDegrees))
 
     /**
-     * Overall raw-buffer-to-display clockwise rotation excluding reflections: sensor - display.
-     * This is identical for front and back cameras: the platform applies sensor rotation for both,
-     * and the front difference is a reflection (see [bufferToSourceMatrix]), not an extra rotation.
+     * Net raw-buffer-to-display clockwise rotation excluding reflections: platform sensor rotation
+     * (+sensor clockwise for back, -sensor i.e. counter-clockwise for front, per official Camera2
+     * preview rules) followed by display compensation (-display). The front horizontal mirror is a
+     * reflection handled separately in [bufferToSourceMatrix].
      */
     fun relativeRotationDegrees(
         sensorOrientation: Int,
         displayRotationDegrees: Int,
+        frontFacing: Boolean,
     ): Int {
         val sensor = normalizeDegrees(sensorOrientation)
         val display = normalizeDegrees(displayRotationDegrees)
-        return normalizeDegrees(sensor - display)
+        val platformRotation = if (frontFacing) normalizeDegrees(-sensor) else sensor
+        return normalizeDegrees(platformRotation - display)
     }
 
     private fun cosSin(degrees: Int): Pair<Float, Float> {
@@ -180,10 +186,43 @@ object PreviewTransformCalculator {
         }
     }
 
+    /** Clockwise rotation matrix by 0/90/180/270 degrees within a [width] x [height] buffer. */
+    private fun clockwiseRotationMatrix(width: Int, height: Int, degrees: Int): AffineMatrix {
+        return when (normalizeDegrees(degrees)) {
+            90 -> AffineMatrix(
+                scaleX = 0f,
+                skewX = -1f,
+                translateX = height.toFloat(),
+                skewY = 1f,
+                scaleY = 0f,
+                translateY = 0f,
+            )
+            180 -> AffineMatrix(
+                scaleX = -1f,
+                skewX = 0f,
+                translateX = width.toFloat(),
+                skewY = 0f,
+                scaleY = -1f,
+                translateY = height.toFloat(),
+            )
+            270 -> AffineMatrix(
+                scaleX = 0f,
+                skewX = 1f,
+                translateX = 0f,
+                skewY = -1f,
+                scaleY = 0f,
+                translateY = width.toFloat(),
+            )
+            else -> AffineMatrix(1f, 0f, 0f, 0f, 1f, 0f)
+        }
+    }
+
     /**
      * Platform transform that maps raw buffer pixels to natural-orientation source pixels:
-     * clockwise rotation by sensorOrientation, then (for front cameras, MIRROR_MODE_AUTO) a
-     * horizontal mirror in natural orientation (x -> sourceWidth - x).
+     * - Back camera: clockwise rotation by sensorOrientation.
+     * - Front camera: counter-clockwise rotation by sensorOrientation (clockwise by
+     *   360 - sensorOrientation; 270 -> clockwise 90), then (MIRROR_MODE_AUTO) a horizontal mirror
+     *   in natural orientation (x -> sourceWidth - x). The mirror is applied exactly once.
      */
     fun bufferToSourceMatrix(
         bufferWidth: Int,
@@ -193,33 +232,9 @@ object PreviewTransformCalculator {
     ): AffineMatrix {
         val sensor = normalizeDegrees(sensorOrientationDegrees)
         val sourceW = if (sensor % 180 != 0) bufferHeight else bufferWidth
-        val rotation = when (sensor) {
-            90 -> AffineMatrix(
-                scaleX = 0f,
-                skewX = -1f,
-                translateX = bufferHeight.toFloat(),
-                skewY = 1f,
-                scaleY = 0f,
-                translateY = 0f,
-            )
-            180 -> AffineMatrix(
-                scaleX = -1f,
-                skewX = 0f,
-                translateX = bufferWidth.toFloat(),
-                skewY = 0f,
-                scaleY = -1f,
-                translateY = bufferHeight.toFloat(),
-            )
-            270 -> AffineMatrix(
-                scaleX = 0f,
-                skewX = 1f,
-                translateX = 0f,
-                skewY = -1f,
-                scaleY = 0f,
-                translateY = bufferWidth.toFloat(),
-            )
-            else -> AffineMatrix(1f, 0f, 0f, 0f, 1f, 0f)
-        }
+        // Official rule: back = clockwise by sensor; front = counter-clockwise by sensor.
+        val platformRotationDegrees = if (frontFacing) normalizeDegrees(-sensor) else sensor
+        val rotation = clockwiseRotationMatrix(bufferWidth, bufferHeight, platformRotationDegrees)
         if (!frontFacing) return rotation
         // Mirror in natural-orientation source space, after the platform sensor rotation.
         val horizontalMirror = AffineMatrix(-1f, 0f, sourceW.toFloat(), 0f, 1f, 0f)
@@ -290,7 +305,7 @@ object PreviewTransformCalculator {
             sensorOrientationDegrees = sensor,
             displayRotationDegrees = display,
             displayCompensationDegrees = displayComp,
-            relativeRotationDegrees = relativeRotationDegrees(sensor, display),
+            relativeRotationDegrees = relativeRotationDegrees(sensor, display, frontFacing),
             viewWidth = viewWidth,
             viewHeight = viewHeight,
             bufferWidth = bufferWidth,

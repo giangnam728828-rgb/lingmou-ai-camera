@@ -693,10 +693,16 @@ class Camera2Engine(
         imageReader = reader
         reader.setOnImageAvailableListener({ r -> onJpegAvailable(r, g) }, handler)
 
-        // Preview output keeps the documented default MIRROR_MODE_AUTO: front camera preview is
-        // mirrored horizontally by the platform camera transform (TextureView/SurfaceTexture).
-        // PreviewTransformCalculator models this mirror as part of buffer -> source; the app does
-        // not mirror again. JPEG ImageReader output is unaffected by mirror mode.
+        // Preview mirror strategy (minSdk 30):
+        // - API 33+: the public MIRROR_MODE API exists; set MIRROR_MODE_AUTO explicitly so the
+        //   front preview is mirrored horizontally once by the platform camera transform
+        //   (TextureView/SurfaceTexture). PreviewTransformCalculator models that mirror in
+        //   buffer -> source and never mirrors again.
+        // - API 30-32: OutputConfiguration has no public mirror-mode API. No hidden API/reflection
+        //   is used; we keep the platform's default front-preview behavior for TextureView (the
+        //   MIRROR_MODE_AUTO default that API 33 later exposed for override). No app-side mirror is
+        //   added, and this path is documented as not device-verified on API 30-32.
+        // JPEG ImageReader output is never affected by preview mirror mode on any API level.
         val previewOutput = OutputConfiguration(surface)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             previewOutput.setMirrorMode(OutputConfiguration.MIRROR_MODE_AUTO)
