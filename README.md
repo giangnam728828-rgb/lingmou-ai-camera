@@ -10,26 +10,47 @@
 - 默认本地分析优先，不默认上传用户照片
 - vivo X300 Pro 的硬件能力以真实设备检测为准，未验证能力不作完成声明
 
-## 当前阶段
+## 当前阶段：P3｜Camera2 引擎
 
-当前为 **P1｜GitHub 仓库创建与 Android 项目基础建设**。
+开发分支 `feat/p3-camera2-engine` 从 `main`（`dacaeb1`）创建，实现正式应用的 Camera2 核心引擎：
 
-### 已建立
+### 已实现
 
-- Kotlin + Jetpack Compose 工程骨架
-- 独立包名、应用名称、图标和相机权限入口
-- Gradle Wrapper、版本目录、JVM/Compose 测试入口
-- Android CI、Debug 构建、lint 和密钥扫描工作流
-- P1 任务书：`docs/tasks/P1-001-android-foundation.md`
-- P1 收尾交付报告：`docs/reports/P1-CLOSE-001-delivery-report.md`
+- Camera2 引擎与 Compose UI 分离；独立 `HandlerThread` 串行处理全部相机操作
+- 统一相机状态机：`NO_PERMISSION / IDLE / OPENING / CONFIGURING_SESSION / PREVIEWING /
+  CAPTURING / SWITCHING / RECOVERING / ERROR / CLOSED`
+- 动态枚举相机，按 `LENS_FACING` 选择前后摄（后摄优先逻辑多摄），不硬编码 Camera ID
+- TextureView 实时预览 + ImageReader JPEG 拍照；MediaStore pending 写入 `DCIM/Lingmou`
+- JPEG 方向计算、拍照中防重复、失败恢复预览
+- 连续 AF、单次 AF Trigger、AF 帧边界判定、CaptureFailure 权威优先、超时恢复
+- 触摸对焦：Compose/预览坐标 → sensor active array，提交 AF/AE 区域（不支持时降级普通 AF）
+- 变焦：优先 `CONTROL_ZOOM_RATIO`，回退 `SCALER_CROP_REGION` 并校验边界
+- 曝光补偿：运行时读取范围与步进
+- 物理摄像头路由诊断：逻辑相机 + `OutputConfiguration.setPhysicalCameraId`，
+  逐项记录 Session / 预览帧 / JPEG / 物理 CaptureResult，输出 JSON 报告
+- 生命周期：权限拒绝与设置恢复、前后台、旋转/锁屏、切换、占用/断连/错误重试
 
-### 尚未完成
+### 主要代码
 
-- P2 vivo X300 Pro 硬件能力侦察
-- P3 Camera2 预览和拍摄引擎
-- P4 及后续 AI 摄影能力
+```
+app/src/main/java/com/lingmou/aicamera/
+  camera/    Camera2Engine, CameraEngine, CameraState, CameraCatalog,
+             CameraHardwareReader, CameraSizeSelector, CameraAfTracker,
+             PhysicalRouteTester, ResourceRaceGuard, CameraThread, ...
+  media/     PhotoSaver
+  ui/camera/ CameraScreen, CameraViewModel, CameraPreview, CameraControls
+```
 
-> 本阶段不包含 Camera2 取景、镜头切换、AI 分析或一键拍摄，当前 APK 仅用于验证工程基础能力。
+### 尚未验证 / 不做
+
+- **真机验收（vivo X300 Pro）尚未执行**：预览、拍照、相册保存、AF、触摸对焦、变焦/EV、
+  前后摄切换、后台恢复、稳定性以及物理 ID 2/3/4 路由均标记为 `not_tested`。
+- `connectedDebugAndroidTest` 未执行（无连接设备/模拟器）；仅仪器测试源码随 APK 编译。
+- 物理路由测试只有在真实输出与对应 `CaptureResult` 证据同时存在时才判定 `success`；
+  `unsupported` 表示该设备/ HAL 不支持该物理输出路线。
+- P3 不包含 AI 场景识别、AI 构图/参数决策、私有 HDR/夜景算法、RAW/DNG 专业 UI。
+
+> P2 的 `:camera-probe` 为独立诊断应用，位于未合并的 PR #2 分支，不在 `main` 当前基线中。
 
 ## 本地开发
 
@@ -53,13 +74,14 @@ Android CI（`.github/workflows/android.yml`）在 push 到 `main` / `feat/**` �
 ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --continue --stacktrace --no-daemon
 ```
 
-所需的设备端仪器测试（`connectedDebugAndroidTest`）不在 CI 中运行，需要连接并授权 Android 设备或启动模拟器后手动执行：
+设备端仪器测试（`connectedDebugAndroidTest`）需要连接并授权 Android 设备或启动模拟器后手动执行：
 
 ```bash
 ./gradlew connectedDebugAndroidTest
 ```
 
-**截至 P1 收尾（2026-12-31），`connectedDebugAndroidTest` 尚未在真实设备或模拟器上执行**；CI 成功仅代表单元测试、lint 与 APK 编译通过，不代表仪器测试或真机验收通过。
+**CI 成功仅代表 JVM 单元测试、lint 与 APK 编译通过，不代表仪器测试或真机验收通过。**
+P3 的真机测试清单（R01～R17）见交付报告 `docs/reports/P3-CAMERA2-ENGINE-001-delivery-report.md`。
 
 ## Artifact 下载
 
@@ -88,7 +110,10 @@ Android CI（`.github/workflows/android.yml`）在 push 到 `main` / `feat/**` �
 ## 已知未验证项与警告
 
 - `connectedDebugAndroidTest` 未在真机/模拟器执行（无可用设备）。
-- Lint：CI 报告 `0 errors, 28 warnings`（27 条为依赖/AGP 有新版本的 `GradleDependency` / `AndroidGradlePluginVersion` 提示，1 条为 `OldTargetApi` 提示；本地构建因依赖索引缓存差异报告 3 条同类提示）。均为非阻塞提示，按基线保留，不擅自升级依赖。
+- vivo X300 Pro 真机上的 P3 相机功能与物理路由测试尚未执行。
+- Lint 基线保留依赖版本提示（`ui-test-manifest 1.7.5 → 1.7.6`），不擅自升级；其余警告以 CI 报告为准。
 - 仓库暂无 `LICENSE`（用户决定暂不添加）。
 
-具体验收边界见 [P1 任务书](docs/tasks/P1-001-android-foundation.md)，P1 收尾记录见 [P1-CLOSE-001 交付报告](docs/reports/P1-CLOSE-001-delivery-report.md)。未经阶段验收，不进入下一阶段。
+具体验收边界见 [P1 任务书](docs/tasks/P1-001-android-foundation.md)、
+[P3 任务书](docs/tasks/P3-CAMERA2-ENGINE-001.md) 与
+[P3 交付报告](docs/reports/P3-CAMERA2-ENGINE-001-delivery-report.md)。未经阶段验收，不进入下一阶段。
