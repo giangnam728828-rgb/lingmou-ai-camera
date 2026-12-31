@@ -71,8 +71,9 @@ data class AffineMatrix(
  * does not assume TextureView pre-rotated the buffer: the real platform transform is read from the
  * SurfaceTexture, and if it is missing (e.g. identity or unmirrored on API 30-32), displayTransform
  * carries the missing rotation/mirror so the total result is always the desired official mapping:
- * back sensor clockwise, front sensor counter-clockwise, front horizontally mirrored exactly once,
- * display rotation compensated, uniform center crop.
+ * back and front sensor clockwise by SENSOR_ORIENTATION, front horizontally mirrored exactly once
+ * in natural orientation (AOSP platform flip-before-rotate), display rotation compensated, uniform
+ * center crop.
  */
 data class PreviewTransform(
     val sensorOrientationDegrees: Int,
@@ -169,8 +170,10 @@ object PreviewTransformCalculator {
 
     /**
      * Net raw-buffer-to-display clockwise rotation excluding reflections: platform sensor rotation
-     * (+sensor clockwise for back, -sensor counter-clockwise for front) then display compensation.
+     * (+sensor clockwise for both back and front, per AOSP CameraUtils; front adds a horizontal
+     * mirror in natural orientation) then display compensation.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun relativeRotationDegrees(
         sensorOrientation: Int,
         displayRotationDegrees: Int,
@@ -178,8 +181,7 @@ object PreviewTransformCalculator {
     ): Int {
         val sensor = normalizeDegrees(sensorOrientation)
         val display = normalizeDegrees(displayRotationDegrees)
-        val platformRotation = if (frontFacing) normalizeDegrees(-sensor) else sensor
-        return normalizeDegrees(platformRotation - display)
+        return normalizeDegrees(sensor - display)
     }
 
     /** Clockwise rotation matrix by 0/90/180/270 degrees within a [width] x [height] buffer. */
@@ -215,7 +217,8 @@ object PreviewTransformCalculator {
 
     /**
      * Legacy helper kept for callers/tests that only need the official buffer -> natural source
-     * transform: back clockwise by sensor; front counter-clockwise by sensor then mirrored once.
+     * transform: clockwise by sensor for both facings; front additionally mirrored once in natural
+     * orientation after the rotation (AOSP flip-before-rotate semantics).
      */
     fun bufferToSourceMatrix(
         bufferWidth: Int,

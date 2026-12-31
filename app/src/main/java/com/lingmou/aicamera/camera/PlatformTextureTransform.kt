@@ -107,12 +107,19 @@ object PlatformTextureTransformParser {
      * Expected platform transform used only as a fallback before the actual SurfaceTexture matrix
      * is observed (or when no SurfaceTexture sample exists yet).
      *
-     * Official Camera2 rule: back camera rotates CLOCKWISE by SENSOR_ORIENTATION; front camera
-     * rotates COUNTER-CLOCKWISE by SENSOR_ORIENTATION (equivalently clockwise by 360 - sensor).
-     * [includeFrontMirror] adds the platform horizontal mirror in natural orientation; it is true
-     * only when the app explicitly requests MIRROR_MODE_AUTO (API 33+) or when the caller wants the
-     * desired single selfie mirror for the total transform. On API 30-32 the fallback assumes the
-     * platform does NOT mirror and the app applies it until the real matrix is measured.
+     * Official Camera2/platform rule (AOSP CameraUtils::getRotationTransform +
+     * GLConsumer::computeTransformMatrix): both back and front cameras rotate CLOCKWISE by
+     * SENSOR_ORIENTATION. For a front camera the horizontal flip (NATIVE_WINDOW_TRANSFORM_FLIP_H) is
+     * combined with the rotation flags and applied in buffer space before the rotation, which is
+     * equivalent to rotating clockwise by SENSOR_ORIENTATION and then mirroring horizontally in the
+     * natural-orientation source image. For 90/270 sensors this differs by 180 degrees from
+     * "rotate counter-clockwise by SENSOR_ORIENTATION then mirror", which showed the front preview
+     * upside down on vivo X300 Pro (P3-DEVICE-FIX-005).
+     *
+     * [includeFrontMirror] adds that natural-orientation horizontal mirror; it is true only when
+     * the app explicitly requests MIRROR_MODE_AUTO (API 33+) or when the caller wants the desired
+     * single selfie mirror for the total transform. On API 30-32 the fallback assumes the platform
+     * does NOT mirror and the app applies it until the real matrix is measured.
      */
     fun expected(
         bufferWidth: Int,
@@ -125,11 +132,9 @@ object PlatformTextureTransformParser {
         val swaps = sensor % 180 != 0
         val sourceW = if (swaps) bufferHeight else bufferWidth
         val sourceH = if (swaps) bufferWidth else bufferHeight
-        val rotationDegrees = if (frontFacing) {
-            PreviewTransformCalculator.normalizeDegrees(-sensor)
-        } else {
-            sensor
-        }
+        // Clockwise by SENSOR_ORIENTATION for both facings; the front flip is applied by the
+        // platform before this rotation (AOSP CameraUtils), i.e. mirror after rotation here.
+        val rotationDegrees = sensor
         val rotation = PreviewTransformCalculator.clockwiseRotationMatrix(
             bufferWidth, bufferHeight, rotationDegrees,
         )

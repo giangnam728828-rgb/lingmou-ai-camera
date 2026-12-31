@@ -1,6 +1,7 @@
 package com.lingmou.aicamera.camera
 
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -62,7 +63,11 @@ class PreviewTransformTest {
         return if (s == 90 || s == 270) h to w else w to h
     }
 
-    /** Official rule: back CW sensor; front CCW sensor; optionally horizontal mirror in natural source. */
+    /**
+     * AOSP CameraUtils rule: both facings rotate CLOCKWISE by sensor; a front camera's FLIP_H is
+     * applied in buffer space before the rotation, which equals a horizontal mirror in natural
+     * orientation after the clockwise rotation.
+     */
     private fun referenceBufferToSource(
         point: Point2D,
         w: Int,
@@ -72,8 +77,7 @@ class PreviewTransformTest {
         includeFrontMirror: Boolean,
     ): Point2D {
         val s = normalizeDeg(sensor)
-        val rotationDegrees = if (front) normalizeDeg(-s) else s
-        val rotated = rotatePointCw(point.x, point.y, w, h, rotationDegrees)
+        val rotated = rotatePointCw(point.x, point.y, w, h, s)
         if (!front || !includeFrontMirror) return rotated
         val sourceW = referenceSourceSize(w, h, s).first
         return Point2D(sourceW - rotated.x, rotated.y)
@@ -114,8 +118,9 @@ class PreviewTransformTest {
         )
 
     // ---------------------------------------------------------------------------------------------
-    // Synthetic SurfaceTexture matrices (column-major GL 4x4), derived from GLConsumer convention:
-    // input (s,t) in GL bottom-left coords -> sampling (u,v) in buffer memory top-left coords.
+    // Synthetic SurfaceTexture matrices (column-major GL 4x4), exact outputs of AOSP
+    // CameraUtils::getRotationTransform + GLConsumer::computeTransformMatrix for each facing and
+    // sensor orientation (back: ROT flags; front: FLIP_H XOR ROT flag, flips before rotation).
     // ---------------------------------------------------------------------------------------------
 
     private fun matrix(
@@ -127,19 +132,25 @@ class PreviewTransformTest {
         m12, m13, 0f, 1f,
     )
 
-    // No platform transform: A(s,t) = (s, 1-t) -> buffer identity.
+    // Back camera AOSP matrices.
+    /** Back 0: A(s,t) = (s, 1-t) -> buffer->source = (x, y). */
     private val mNoPlatform = matrix(1f, 0f, 0f, -1f, 0f, 1f)
-    // 90 clockwise display of buffer: A(s,t) = (1-t, 1-s) -> buffer->source = (H-y, x).
+    /** Back 90: A(s,t) = (1-t, 1-s) -> buffer->source = (H-y, x). */
     private val mRot90 = matrix(0f, -1f, -1f, 0f, 1f, 1f)
-    // 180: A(s,t) = (1-s, t) -> buffer->source = (W-x, H-y).
+    /** Back 180: A(s,t) = (1-s, t) -> buffer->source = (W-x, H-y). */
     private val mRot180 = matrix(-1f, 0f, 0f, 1f, 1f, 0f)
-    // 270: A(s,t) = (t, s) -> buffer->source = (y, W-x).
+    /** Back 270: A(s,t) = (t, s) -> buffer->source = (y, W-x). */
     private val mRot270 = matrix(0f, 1f, 1f, 0f, 0f, 0f)
-    // Horizontal mirror only: A(s,t) = (1-s, 1-t) -> buffer->source = (W-x, y).
-    private val mMirrorH = matrix(-1f, 0f, 0f, -1f, 1f, 1f)
-    // 90 clockwise + horizontal mirror: A(s,t) = (1-t, s) -> buffer->source = (y, x)
-    // (matches official front sensor 270 platform transform: CCW 270 = CW 90, then mirror once).
-    private val mRot90Mirror = matrix(0f, 1f, -1f, 0f, 1f, 0f)
+
+    // Front camera AOSP matrices (flags FLIP_H ^ ROT_*), source contains the selfie mirror.
+    /** Front 0 flags 0x01 FLIP_H: A(s,t) = (1-s, 1-t) -> buffer->source = (W-x, y). */
+    private val mFront0 = matrix(-1f, 0f, 0f, -1f, 1f, 1f)
+    /** Front 90 flags 0x06 FLIP_V|ROT_90: A(s,t) = (1-t, s) -> buffer->source = (y, x). */
+    private val mFront90 = matrix(0f, 1f, -1f, 0f, 1f, 0f)
+    /** Front 180 flags 0x02 FLIP_V: A(s,t) = (s, t) -> buffer->source = (x, H-y). */
+    private val mFront180 = matrix(1f, 0f, 0f, 1f, 0f, 0f)
+    /** Front 270 flags 0x05 FLIP_H|ROT_90: A(s,t) = (t, 1-s) -> buffer->source = (H-y, W-x). */
+    private val mFront270 = matrix(0f, -1f, 1f, 0f, 0f, 1f)
 
     private fun platformFrom(matrix: FloatArray): PlatformTextureTransform =
         PlatformTextureTransformParser.fromSurfaceTextureMatrix(matrix, bufferW, bufferH)!!
@@ -152,13 +163,18 @@ class PreviewTransformTest {
         mRot90 -> Point2D(bufferH - bp.y, bp.x)
         mRot180 -> Point2D(bufferW - bp.x, bufferH - bp.y)
         mRot270 -> Point2D(bp.y, bufferW - bp.x)
-        mMirrorH -> Point2D(bufferW - bp.x, bp.y)
-        mRot90Mirror -> Point2D(bp.y, bp.x)
+        mFront0 -> Point2D(bufferW - bp.x, bp.y)
+        mFront90 -> Point2D(bp.y, bp.x)
+        mFront180 -> Point2D(bp.x, bufferH - bp.y)
+        mFront270 -> Point2D(bufferH - bp.y, bufferW - bp.x)
         else -> error("unknown synthetic matrix")
     }
 
     private fun platformSize(matrix: FloatArray): Pair<Int, Int> =
-        if (matrix === mRot90 || matrix === mRot270 || matrix === mRot90Mirror) {
+        if (
+            matrix === mRot90 || matrix === mRot270 ||
+            matrix === mFront90 || matrix === mFront270
+        ) {
             bufferH to bufferW
         } else {
             bufferW to bufferH
@@ -186,12 +202,13 @@ class PreviewTransformTest {
     }
 
     @Test
-    fun relativeRotationUsesClockwiseForBackAndCounterClockwiseForFrontSensor() {
+    fun relativeRotationIsClockwiseBySensorForBothFacings() {
+        // AOSP CameraUtils rotates both facings clockwise by SENSOR_ORIENTATION; front adds a mirror.
         assertEquals(90, PreviewTransformCalculator.relativeRotationDegrees(90, 0, false))
         assertEquals(0, PreviewTransformCalculator.relativeRotationDegrees(90, 90, false))
-        assertEquals(90, PreviewTransformCalculator.relativeRotationDegrees(270, 0, true))
-        assertEquals(0, PreviewTransformCalculator.relativeRotationDegrees(270, 90, true))
-        assertEquals(270, PreviewTransformCalculator.relativeRotationDegrees(90, 0, true))
+        assertEquals(270, PreviewTransformCalculator.relativeRotationDegrees(270, 0, true))
+        assertEquals(180, PreviewTransformCalculator.relativeRotationDegrees(270, 90, true))
+        assertEquals(90, PreviewTransformCalculator.relativeRotationDegrees(90, 0, true))
         assertEquals(0, PreviewTransformCalculator.relativeRotationDegrees(0, 0, true))
         assertEquals(180, PreviewTransformCalculator.relativeRotationDegrees(180, 0, true))
     }
@@ -214,8 +231,10 @@ class PreviewTransformTest {
             Case(mRot90, bufferH to bufferW, Point2D(1080f - 300f, 400f), Point2D(400f, 300f), false),
             Case(mRot180, bufferW to bufferH, Point2D(1920f - 400f, 1080f - 300f), Point2D(400f, 300f), false),
             Case(mRot270, bufferH to bufferW, Point2D(300f, 1920f - 400f), Point2D(400f, 300f), false),
-            Case(mMirrorH, bufferW to bufferH, Point2D(1920f - 400f, 300f), Point2D(400f, 300f), true),
-            Case(mRot90Mirror, bufferH to bufferW, Point2D(300f, 400f), Point2D(400f, 300f), true),
+            Case(mFront0, bufferW to bufferH, Point2D(1920f - 400f, 300f), Point2D(400f, 300f), true),
+            Case(mFront90, bufferH to bufferW, Point2D(300f, 400f), Point2D(400f, 300f), true),
+            Case(mFront180, bufferW to bufferH, Point2D(400f, 1080f - 300f), Point2D(400f, 300f), true),
+            Case(mFront270, bufferH to bufferW, Point2D(1080f - 300f, 1920f - 400f), Point2D(400f, 300f), true),
         )
         for (c in cases) {
             val parsed = platformFrom(c.matrix)
@@ -226,11 +245,81 @@ class PreviewTransformTest {
             assertTrue(parsed.isCompatibleWith(bufferW, bufferH))
             assertPointNear(c.expectedPoint, parsed.bufferToSource.map(c.inputPoint), 0.1f)
         }
-        // Front 270 platform transform (CW90 + mirror) gives the official desired single mirror (y,x).
-        val front270 = platformFrom(mRot90Mirror)
-        assertPointNear(Point2D(0f, 0f), front270.bufferToSource.map(Point2D(0f, 0f)), 0.1f)
-        assertPointNear(Point2D(0f, 1920f), front270.bufferToSource.map(Point2D(1920f, 0f)), 0.1f)
-        assertPointNear(Point2D(1080f, 0f), front270.bufferToSource.map(Point2D(0f, 1080f)), 0.1f)
+    }
+
+    @Test
+    fun expectedPlatformTransformMatchesAospFrontAndBackForAllSensors() {
+        // expected() fallback (before a real matrix is observed) must match AOSP exactly; parser of
+        // AOSP synthetic matrices must agree with it.
+        data class Case(val matrix: FloatArray, val sensor: Int, val front: Boolean, val point: Point2D)
+        val cases = listOf(
+            Case(mNoPlatform, 0, false, Point2D(400f, 300f)),
+            Case(mRot90, 90, false, Point2D(1080f - 300f, 400f)),
+            Case(mRot180, 180, false, Point2D(1920f - 400f, 1080f - 300f)),
+            Case(mRot270, 270, false, Point2D(300f, 1920f - 400f)),
+            Case(mFront0, 0, true, Point2D(1920f - 400f, 300f)),
+            Case(mFront90, 90, true, Point2D(300f, 400f)),
+            Case(mFront180, 180, true, Point2D(400f, 1080f - 300f)),
+            Case(mFront270, 270, true, Point2D(1080f - 300f, 1920f - 400f)),
+        )
+        for (c in cases) {
+            val expected = PlatformTextureTransformParser.expected(
+                bufferWidth = bufferW,
+                bufferHeight = bufferH,
+                sensorOrientation = c.sensor,
+                frontFacing = c.front,
+                includeFrontMirror = c.front,
+            )
+            val parsed = platformFrom(c.matrix)
+            assertEquals(platformSize(c.matrix), expected.sourceWidth to expected.sourceHeight)
+            assertEquals(c.front, expected.mirrored)
+            assertPointNear(c.point, expected.bufferToSource.map(Point2D(400f, 300f)), 0.1f)
+            assertPointNear(c.point, parsed.bufferToSource.map(Point2D(400f, 300f)), 0.1f)
+            // Every component of the AOSP matrix-derived affine equals the expected fallback.
+            assertPointNear(expected.bufferToSource.map(Point2D(10f, 20f)), parsed.bufferToSource.map(Point2D(10f, 20f)), 0.1f)
+        }
+    }
+
+    @Test
+    fun frontPlatformMatricesRotatedUnrotatedMirroredUnmirroredAllMapToSameDesiredTotal() {
+        // Front sensor 270, portrait view: platform may be unrotated (identity), correctly rotated
+        // but unmirrored (mRot270), mirrored unrotated (some reflections), or the full AOSP matrix.
+        val variants = listOf(mNoPlatform, mRot90, mRot180, mRot270, mFront0, mFront90, mFront180, mFront270)
+        for (variant in variants) {
+            val t = PreviewTransformCalculator.compute(
+                viewWidth = 1080,
+                viewHeight = 1920,
+                bufferWidth = bufferW,
+                bufferHeight = bufferH,
+                sensorOrientation = 270,
+                displayRotationDegrees = 0,
+                frontFacing = true,
+                platformTransform = platformFrom(variant),
+            )!!
+            // Total mapping is always desired front 270: view->buffer = (W-y, H-x).
+            assertPointNear(Point2D(1920f, 1080f), t.viewToBuffer(Point2D(0f, 0f)), 0.2f)
+            assertPointNear(Point2D(1920f, 0f), t.viewToBuffer(Point2D(1080f, 0f)), 0.2f)
+            assertPointNear(Point2D(0f, 1080f), t.viewToBuffer(Point2D(0f, 1920f)), 0.2f)
+            assertPointNear(Point2D(0f, 0f), t.viewToBuffer(Point2D(1080f, 1920f)), 0.2f)
+            // Matrix applied after TextureView's default stretch reproduces the desired total.
+            val bp = Point2D(400f, 300f)
+            val ps = platformPoint(variant, bp)
+            val psize = platformSize(variant)
+            val defaultView = Point2D(ps.x / psize.first * 1080f, ps.y / psize.second * 1920f)
+            assertPointNear(
+                Point2D(1080f - 300f, 1920f - 400f),
+                applyAffine(t.textureViewMatrix, defaultView),
+                0.5f,
+            )
+        }
+        // Full AOSP matrix for front 270 must leave app textureViewMatrix as identity in portrait.
+        val official = PreviewTransformCalculator.compute(
+            1080, 1920, bufferW, bufferH, 270, 0, true,
+            platformTransform = platformFrom(mFront270),
+        )!!
+        assertTrue(official.platformFromSurfaceTexture)
+        assertTrue(official.platformMirrored)
+        assertPointNear(Point2D(100f, 200f), applyAffine(official.textureViewMatrix, Point2D(100f, 200f)), 0.1f)
     }
 
     @Test
@@ -302,12 +391,17 @@ class PreviewTransformTest {
         val cases = listOf(
             Case(false, 90, 0, mRot90),
             Case(false, 90, 90, mRot90),
-            Case(true, 270, 0, mRot90Mirror),
-            Case(true, 270, 90, mRot90Mirror),
+            Case(true, 270, 0, mFront270),
+            Case(true, 270, 90, mFront270),
             Case(false, 0, 0, mNoPlatform),
-            Case(true, 0, 0, mMirrorH),
+            Case(true, 0, 0, mFront0),
+            Case(true, 90, 0, mFront90),
+            Case(true, 180, 0, mFront180),
         )
-        val variants = listOf(mNoPlatform, mRot90, mRot180, mRot270, mMirrorH, mRot90Mirror)
+        val variants = listOf(
+            mNoPlatform, mRot90, mRot180, mRot270,
+            mFront0, mFront90, mFront180, mFront270,
+        )
         for (c in cases) {
             val (vw, vh) = referenceViewSizeFor(c.sensor, c.display)
             for (variant in variants) {
@@ -374,10 +468,10 @@ class PreviewTransformTest {
         assertPointNear(Point2D(0f, 1920f), applyAffine(backPortrait.textureViewMatrix, Point2D(0f, 1920f)), 0.1f)
         assertPointNear(Point2D(1080f, 1920f), applyAffine(backPortrait.textureViewMatrix, Point2D(1080f, 1920f)), 0.1f)
 
-        // Front 270 platform already mirrored: V is identity too (no app mirror).
+        // Front 270 platform already mirrored: V is identity too (no app mirror, no 180° offset).
         val frontPortrait = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
-            platformTransform = platformFrom(mRot90Mirror),
+            platformTransform = platformFrom(mFront270),
         )!!
         assertTrue(frontPortrait.platformMirrored)
         assertPointNear(Point2D(0f, 0f), applyAffine(frontPortrait.textureViewMatrix, Point2D(0f, 0f)), 0.1f)
@@ -439,33 +533,33 @@ class PreviewTransformTest {
         assertPointNear(Point2D(980f, 200f), applyAffine(api30.textureViewMatrix, Point2D(100f, 200f)), 0.1f)
         assertTrue(api33.platformMirrored)
         assertFalse(api30.platformMirrored)
-        // Both totals are the same desired official mapping (front view (x,y) -> buffer (y,x)).
+        // Both totals are the same desired official mapping (front 270: view->buffer (W-y, H-x)).
         for (t in listOf(api33, api30)) {
-            assertPointNear(Point2D(0f, 0f), t.viewToBuffer(Point2D(0f, 0f)), 0.2f)
-            assertPointNear(Point2D(1080f, 0f), t.viewToBuffer(Point2D(0f, 1080f)), 0.2f) // view TR -> buffer BL
-            assertPointNear(Point2D(0f, 1920f), t.viewToBuffer(Point2D(1920f, 0f)), 0.2f)
-            assertPointNear(Point2D(1080f, 1920f), t.viewToBuffer(Point2D(1920f, 1080f)), 0.2f)
+            assertPointNear(Point2D(1920f, 1080f), t.viewToBuffer(Point2D(0f, 0f)), 0.2f)
+            assertPointNear(Point2D(1920f, 0f), t.viewToBuffer(Point2D(1080f, 0f)), 0.2f)
+            assertPointNear(Point2D(0f, 1080f), t.viewToBuffer(Point2D(0f, 1920f)), 0.2f)
+            assertPointNear(Point2D(0f, 0f), t.viewToBuffer(Point2D(1080f, 1920f)), 0.2f)
             assertEquals(SensorPoint(960, 540), t.viewToSensor(Point2D(540f, 960f), SensorRect(0, 0, 1920, 1080)))
         }
 
         // API 30-32 after observing an already-mirrored platform transform: app mirror disappears.
         val observedMirrored = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
-            platformTransform = platformFrom(mRot90Mirror),
+            platformTransform = platformFrom(mFront270),
             assumePlatformFrontMirror = false,
         )!!
         assertTrue(observedMirrored.platformMirrored)
         assertTrue(observedMirrored.platformFromSurfaceTexture)
         assertPointNear(Point2D(100f, 200f), applyAffine(observedMirrored.textureViewMatrix, Point2D(100f, 200f)), 0.1f)
-        // API 33+ with an unexpectedly unmirrored platform transform: app supplies the mirror.
+        // API 33+ with an unexpectedly unmirrored platform transform (rotated, no mirror): app supplies the mirror.
         val observedUnmirrored = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
-            platformTransform = platformFrom(mRot90),
+            platformTransform = platformFrom(mRot270),
             assumePlatformFrontMirror = true,
         )!!
         assertFalse(observedUnmirrored.platformMirrored)
         assertPointNear(Point2D(980f, 200f), applyAffine(observedUnmirrored.textureViewMatrix, Point2D(100f, 200f)), 0.1f)
-        assertPointNear(Point2D(0f, 0f), observedUnmirrored.viewToBuffer(Point2D(0f, 0f)), 0.2f)
+        assertPointNear(Point2D(1920f, 1080f), observedUnmirrored.viewToBuffer(Point2D(0f, 0f)), 0.2f)
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -477,23 +571,25 @@ class PreviewTransformTest {
         val active = SensorRect(0, 0, 1920, 1080)
         val official = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
-            platformTransform = platformFrom(mRot90Mirror),
+            platformTransform = platformFrom(mFront270),
         )!!
         val noPlatform = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
             platformTransform = platformFrom(mNoPlatform),
         )!!
         for (t in listOf(official, noPlatform)) {
+            // AOSP front 270 portrait: view (x,y) -> buffer (W-y, H-x) -> sensor.
             assertEquals(SensorPoint(960, 540), t.viewToSensor(Point2D(540f, 960f), active))
-            assertEquals(SensorPoint(0, 0), t.viewToSensor(Point2D(0f, 0f), active))
-            assertEquals(SensorPoint(0, 1079), t.viewToSensor(Point2D(1080f, 0f), active))
-            assertEquals(SensorPoint(1919, 0), t.viewToSensor(Point2D(0f, 1920f), active))
-            assertEquals(SensorPoint(1919, 1079), t.viewToSensor(Point2D(1080f, 1920f), active))
-            // Off-center: view (270,480) -> buffer (480,270) -> sensor (480,270).
-            assertEquals(SensorPoint(480, 270), t.viewToSensor(Point2D(270f, 480f), active))
-            // Left/right symmetric points.
-            assertEquals(SensorPoint(300, 100), t.viewToSensor(Point2D(100f, 300f), active))
-            assertEquals(SensorPoint(300, 979), t.viewToSensor(Point2D(980f, 300f), active))
+            assertEquals(SensorPoint(1919, 1079), t.viewToSensor(Point2D(0f, 0f), active))
+            assertEquals(SensorPoint(1919, 0), t.viewToSensor(Point2D(1080f, 0f), active))
+            assertEquals(SensorPoint(0, 1079), t.viewToSensor(Point2D(0f, 1920f), active))
+            assertEquals(SensorPoint(0, 0), t.viewToSensor(Point2D(1080f, 1920f), active))
+            // Off-center: view (270,480) -> buffer (1440,810) -> sensor (1439,809)
+            // (sensor mapping uses (width-1)/(height-1)).
+            assertEquals(SensorPoint(1439, 809), t.viewToSensor(Point2D(270f, 480f), active))
+            // Horizontal mirror symmetry in view: left/right map to sensor vertical symmetry.
+            assertEquals(SensorPoint(1619, 979), t.viewToSensor(Point2D(100f, 300f), active))
+            assertEquals(SensorPoint(1619, 100), t.viewToSensor(Point2D(980f, 300f), active))
         }
     }
 
@@ -540,13 +636,14 @@ class PreviewTransformTest {
         assertPointNear(Point2D(0f, 0f), back.sensorToView(SensorPoint(1000, 2249), active, crop)!!, 1.5f)
         assertPointNear(Point2D(540f, 960f), back.sensorToView(center, active, crop)!!, 1.5f)
 
-        // Front with the same crop: view TL -> buffer (0,0) -> crop top-left.
+        // Front with the same crop: view TL -> buffer (1920,1080) -> crop bottom-right;
+        // view BR -> buffer (0,0) -> crop top-left.
         val front = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
-            platformTransform = platformFrom(mRot90Mirror),
+            platformTransform = platformFrom(mFront270),
         )!!
-        assertEquals(SensorPoint(1000, 750), front.viewToSensor(Point2D(0f, 0f), active, cropRegion = crop))
-        assertEquals(SensorPoint(2999, 2249), front.viewToSensor(Point2D(1080f, 1920f), active, cropRegion = crop))
+        assertEquals(SensorPoint(2999, 2249), front.viewToSensor(Point2D(0f, 0f), active, cropRegion = crop))
+        assertEquals(SensorPoint(1000, 750), front.viewToSensor(Point2D(1080f, 1920f), active, cropRegion = crop))
 
         // Invalid crop falls back to the active array.
         assertEquals(
@@ -568,12 +665,13 @@ class PreviewTransformTest {
         assertNear(2400f / 4096f, back169.scale)
         assertPointNear(Point2D(0f, 2073.6f), back169.viewToBuffer(Point2D(0f, 0f)), 0.6f)
         assertPointNear(Point2D(2048f, 1152f), back169.viewToBuffer(Point2D(540f, 1200f)), 0.6f)
-        // 16:9 front 4096x2304 sensor 270: desired front mirror gives view TL -> buffer (0,230.4).
+        // 16:9 front 4096x2304 sensor 270: view TL -> source (230.4, 0) -> buffer (4096, 2073.6).
         val front169 = PreviewTransformCalculator.compute(
             1080, 2400, 4096, 2304, 270, 0, true,
             platformTransform = PlatformTextureTransformParser.expected(4096, 2304, 270, true, true),
         )!!
-        assertPointNear(Point2D(0f, 230.4f), front169.viewToBuffer(Point2D(0f, 0f)), 0.6f)
+        assertPointNear(Point2D(4096f, 2073.6f), front169.viewToBuffer(Point2D(0f, 0f)), 0.6f)
+        assertPointNear(Point2D(2048f, 1152f), front169.viewToBuffer(Point2D(540f, 1200f)), 0.6f)
 
         // 4:3 back 4000x3000 sensor 90 view 1080x1920; scale 0.48 -> view TL -> buffer (0,2625).
         val back43 = PreviewTransformCalculator.compute(
@@ -582,12 +680,127 @@ class PreviewTransformTest {
         )!!
         assertNear(0.48f, back43.scale)
         assertPointNear(Point2D(0f, 2625f), back43.viewToBuffer(Point2D(0f, 0f)), 0.6f)
-        // 4:3 front: view TL -> buffer (0,375).
+        // 4:3 front: view TL -> source (375, 0) -> buffer (4000, 2625).
         val front43 = PreviewTransformCalculator.compute(
             1080, 1920, 4000, 3000, 270, 0, true,
             platformTransform = PlatformTextureTransformParser.expected(4000, 3000, 270, true, true),
         )!!
-        assertPointNear(Point2D(0f, 375f), front43.viewToBuffer(Point2D(0f, 0f)), 0.6f)
+        assertPointNear(Point2D(4000f, 2625f), front43.viewToBuffer(Point2D(0f, 0f)), 0.6f)
+    }
+
+    @Test
+    fun frontFourCornerMappingsAndTouchFocusMatchAospForAllDisplayRotations() {
+        val active = SensorRect(0, 0, 1920, 1080)
+        data class Case(
+            val display: Int,
+            val vw: Int,
+            val vh: Int,
+            val corners: List<Pair<Point2D, Point2D>>,
+            val offsetView: Point2D,
+            val offsetBuffer: Point2D,
+        )
+        val cases = listOf(
+            Case(
+                0, 1080, 1920,
+                listOf(
+                    Point2D(0f, 0f) to Point2D(1920f, 1080f),
+                    Point2D(1080f, 0f) to Point2D(1920f, 0f),
+                    Point2D(0f, 1920f) to Point2D(0f, 1080f),
+                    Point2D(1080f, 1920f) to Point2D(0f, 0f),
+                ),
+                Point2D(270f, 480f), Point2D(1440f, 810f),
+            ),
+            Case(
+                90, 1920, 1080,
+                listOf(
+                    Point2D(0f, 0f) to Point2D(1920f, 0f),
+                    Point2D(1920f, 0f) to Point2D(0f, 0f),
+                    Point2D(0f, 1080f) to Point2D(1920f, 1080f),
+                    Point2D(1920f, 1080f) to Point2D(0f, 1080f),
+                ),
+                Point2D(270f, 480f), Point2D(1650f, 480f),
+            ),
+            Case(
+                180, 1080, 1920,
+                listOf(
+                    Point2D(0f, 0f) to Point2D(0f, 0f),
+                    Point2D(1080f, 0f) to Point2D(0f, 1080f),
+                    Point2D(0f, 1920f) to Point2D(1920f, 0f),
+                    Point2D(1080f, 1920f) to Point2D(1920f, 1080f),
+                ),
+                Point2D(270f, 480f), Point2D(480f, 270f),
+            ),
+            Case(
+                270, 1920, 1080,
+                listOf(
+                    Point2D(0f, 0f) to Point2D(0f, 1080f),
+                    Point2D(1920f, 0f) to Point2D(1920f, 1080f),
+                    Point2D(0f, 1080f) to Point2D(0f, 0f),
+                    Point2D(1920f, 1080f) to Point2D(1920f, 0f),
+                ),
+                Point2D(270f, 480f), Point2D(270f, 600f),
+            ),
+        )
+        for (c in cases) {
+            val t = PreviewTransformCalculator.compute(
+                c.vw, c.vh, bufferW, bufferH, 270, c.display, true,
+                platformTransform = platformFrom(mFront270),
+            )!!
+            for ((view, buffer) in c.corners) {
+                assertPointNear(buffer, t.viewToBuffer(view), 0.2f)
+                assertPointNear(view, t.bufferToView(buffer), 0.2f)
+            }
+            assertPointNear(c.offsetBuffer, t.viewToBuffer(c.offsetView), 0.2f)
+            val sensor = t.viewToSensor(c.offsetView, active)!!
+            val expectedX = (c.offsetBuffer.x / bufferW * (active.width - 1)).roundToInt()
+            val expectedY = (c.offsetBuffer.y / bufferH * (active.height - 1)).roundToInt()
+            assertEquals(SensorPoint(expectedX, expectedY), sensor)
+            assertEquals(SensorPoint(960, 540), t.viewToSensor(Point2D(c.vw / 2f, c.vh / 2f), active))
+        }
+    }
+
+    @Test
+    fun frontSensor90AndBackSensor90KeepDistinctMirrorMappings() {
+        // Front sensor 90 AOSP: buffer->source (y,x); portrait view = source, so view->buffer = (y,x).
+        val front90 = PreviewTransformCalculator.compute(
+            1080, 1920, bufferW, bufferH, 90, 0, true,
+            platformTransform = platformFrom(mFront90),
+        )!!
+        assertPointNear(Point2D(0f, 0f), front90.viewToBuffer(Point2D(0f, 0f)), 0.2f)
+        assertPointNear(Point2D(0f, 1080f), front90.viewToBuffer(Point2D(1080f, 0f)), 0.2f)
+        assertPointNear(Point2D(1920f, 0f), front90.viewToBuffer(Point2D(0f, 1920f)), 0.2f)
+        assertPointNear(Point2D(1920f, 1080f), front90.viewToBuffer(Point2D(1080f, 1920f)), 0.2f)
+        assertPointNear(Point2D(480f, 270f), front90.viewToBuffer(Point2D(270f, 480f)), 0.2f)
+        // Back sensor 90 portrait: view->buffer (H-y, x) = (1080-y, x).
+        val back90 = PreviewTransformCalculator.compute(
+            1080, 1920, bufferW, bufferH, 90, 0, false,
+            platformTransform = platformFrom(mRot90),
+        )!!
+        assertPointNear(Point2D(0f, 1080f), back90.viewToBuffer(Point2D(0f, 0f)), 0.2f)
+        assertPointNear(Point2D(0f, 0f), back90.viewToBuffer(Point2D(1080f, 0f)), 0.2f)
+        assertPointNear(Point2D(1920f, 1080f), back90.viewToBuffer(Point2D(0f, 1920f)), 0.2f)
+        assertPointNear(Point2D(1920f, 0f), back90.viewToBuffer(Point2D(1080f, 1920f)), 0.2f)
+    }
+
+    @Test
+    fun backRegressionUnchangedByFrontFix() {
+        // Back sensor 90, display 0, portrait: buffer->view (H-y, x), identical to pre-fix mapping.
+        val t = PreviewTransformCalculator.compute(
+            1080, 1920, bufferW, bufferH, 90, 0, false,
+            platformTransform = platformFrom(mRot90),
+        )!!
+        assertPointNear(Point2D(1080f, 0f), t.bufferToView(Point2D(0f, 0f)), 0.2f)
+        assertPointNear(Point2D(1080f, 1920f), t.bufferToView(Point2D(1920f, 0f)), 0.2f)
+        assertPointNear(Point2D(0f, 0f), t.bufferToView(Point2D(0f, 1080f)), 0.2f)
+        assertPointNear(Point2D(0f, 1920f), t.bufferToView(Point2D(1920f, 1080f)), 0.2f)
+        assertPointNear(Point2D(780f, 400f), t.bufferToView(Point2D(400f, 300f)), 0.2f)
+        assertPointNear(Point2D(400f, 300f), t.viewToBuffer(Point2D(780f, 400f)), 0.2f)
+        // Back platform transform contains no reflection; app matrix adds none.
+        assertFalse(t.platformMirrored)
+        assertFalse(PreviewTransformCalculator.compute(
+            1080, 1920, bufferW, bufferH, 90, 0, false,
+            platformTransform = platformFrom(mRot90),
+        )!!.frontFacing)
     }
 
     @Test
@@ -605,11 +818,26 @@ class PreviewTransformTest {
 
         val frontPortrait = PreviewTransformCalculator.compute(
             1080, 1920, bufferW, bufferH, 270, 0, true,
-            platformTransform = platformFrom(mRot90Mirror),
+            platformTransform = platformFrom(mFront270),
         )!!
+        // Front and back use the same clockwise sensor rotation; the front adds one mirror, so
+        // (270,480) maps to buffer (1440,810) instead of back's (480,810).
         assertNotEquals(backPortrait.viewToBuffer(Point2D(270f, 480f)), frontPortrait.viewToBuffer(Point2D(270f, 480f)))
         assertPointNear(Point2D(480f, 810f), backPortrait.viewToBuffer(Point2D(270f, 480f)), 0.1f)
-        assertPointNear(Point2D(480f, 270f), frontPortrait.viewToBuffer(Point2D(270f, 480f)), 0.1f)
+        assertPointNear(Point2D(1440f, 810f), frontPortrait.viewToBuffer(Point2D(270f, 480f)), 0.1f)
+
+        // Switching back -> front must not reuse the previous camera's textureViewMatrix, and
+        // switching front -> back must restore the back mapping.
+        assertNotEquals(backPortrait.bufferToView, frontPortrait.bufferToView)
+        assertNotEquals(backPortrait.platformBufferToSource, frontPortrait.platformBufferToSource)
+        val frontLandscape = PreviewTransformCalculator.compute(
+            1920, 1080, bufferW, bufferH, 270, 90, true,
+            platformTransform = platformFrom(mFront270),
+        )!!
+        assertNotEquals(frontPortrait.textureViewMatrix, frontLandscape.textureViewMatrix)
+        // Front 270 display 90 (view 1920x1080): desired total is source rotated CCW 90 + crop;
+        // scale = max(1920/1920, 1080/1080) = 1, view center maps to buffer center.
+        assertPointNear(Point2D(960f, 540f), frontLandscape.viewToBuffer(Point2D(960f, 540f)), 0.2f)
     }
 
     @Test

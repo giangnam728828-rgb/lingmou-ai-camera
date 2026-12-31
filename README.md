@@ -25,8 +25,9 @@
 - 连续 AF、单次 AF Trigger、AF 帧边界判定、CaptureFailure 权威优先、超时恢复
 - 预览变换链：`buffer → platformTextureTransform（SurfaceTexture.getTransformMatrix 实测）→
   displayTransform（应用视图矩阵）→ view`；应用不假设 TextureView 已完成传感器旋转，而是读取
-  真实平台纹理变换并按需补齐。期望总变换遵循官方规则：后摄顺时针、前摄逆时针旋转
-  `SENSOR_ORIENTATION`，前摄水平镜像仅一次；API 33+ 显式 `MIRROR_MODE_AUTO`，API 30–32 使用
+  真实平台纹理变换并按需补齐。期望总变换遵循 AOSP 平台规则（CameraUtils + GLConsumer）：前后摄均
+  按 `SENSOR_ORIENTATION` 顺时针旋转，前摄平台 `FLIP_H` 在旋转前作用于 buffer，等价于顺时针旋转后
+  在自然方向水平镜像一次；API 33+ 显式 `MIRROR_MODE_AUTO`，API 30–32 使用
   应用镜像策略并以实测矩阵为准（无隐藏 API，真机未验证）。显示与触摸对焦共用同一变换及其
   逆变换；触摸映射读取 `CaptureResult.SCALER_CROP_REGION`，支持非 full-array 裁剪
 - 触摸对焦：Compose/预览坐标 → sensor active array（含当前裁剪区域），提交 AF/AE 区域（不支持时降级普通 AF）

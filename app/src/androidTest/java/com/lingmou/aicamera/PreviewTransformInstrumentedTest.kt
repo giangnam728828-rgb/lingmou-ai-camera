@@ -27,14 +27,14 @@ class PreviewTransformInstrumentedTest {
 
     @Test
     fun androidMatrixAppliesTextureViewMatrixWithPlatformSourceStretch() {
-        // Synthetic SurfaceTexture matrix: 90 clockwise + horizontal mirror (front 270, source 1080x1920).
-        val mRot90Mirror = floatArrayOf(
-            0f, 1f, 0f, 0f,
-            -1f, 0f, 0f, 0f,
+        // AOSP SurfaceTexture matrix for front sensor 270: flags FLIP_H ^ ROT_90 (0x05), column-major.
+        val mFront270 = floatArrayOf(
+            0f, -1f, 0f, 0f,
+            1f, 0f, 0f, 0f,
             0f, 0f, 1f, 0f,
-            1f, 0f, 0f, 1f,
+            0f, 1f, 0f, 1f,
         )
-        val platform = platformTransform(mRot90Mirror)
+        val platform = platformTransform(mFront270)
         val t = PreviewTransformCalculator.compute(
             viewWidth = 1080,
             viewHeight = 1920,
@@ -45,13 +45,14 @@ class PreviewTransformInstrumentedTest {
             frontFacing = true,
             platformTransform = platform,
         )!!
-        // Official front 270: buffer (400,300) -> source/view (300,400).
+        // AOSP front 270: buffer (400,300) -> source/view (H-y=780, W-x=1520).
         // Platform source is 1080x1920; TextureView default stretches it to the 1080x1920 view.
-        val defaultView = floatArrayOf(300f / 1080f * 1080f, 400f / 1920f * 1920f)
+        val defaultView = floatArrayOf(780f / 1080f * 1080f, 1520f / 1920f * 1920f)
         val androidMatrix = Matrix().apply { setValues(t.textureViewMatrix.toAndroidMatrixValues()) }
         androidMatrix.mapPoints(defaultView)
-        assertEquals(300f, defaultView[0], 0.5f)
-        assertEquals(400f, defaultView[1], 0.5f)
+        assertEquals(780f, defaultView[0], 0.5f)
+        assertEquals(1520f, defaultView[1], 0.5f)
+        assertTrue(platform.mirrored)
     }
 
     @Test
