@@ -8,11 +8,14 @@
 | 开发分支 | `feat/p2-x300-capability-probe` |
 | 基线分支 / SHA | `main` / `dacaeb1b11b67cd845f216f793a02aa9b20a23be` |
 | 启动前置条件 | `main` 的 Android CI run `52902334702` 已核实为 success |
-| 功能提交 SHA（代码验证提交） | `8338e4324daf23cff65bbb2638e68798d8b8bbf5` |
-| 正式 PR | 见交付消息 / GitHub Pull requests 页面（`feat/p2-x300-capability-probe` → `main`） |
-| 审计状态 | **待主管 AI 审计**；未合并 main，不宣称 P2 真机能力验收通过 |
+| 功能提交 SHA（初版代码提交） | `8338e4324daf23cff65bbb2638e68798d8b8bbf5` |
+| P2-AUDIT-FIX-001 修正提交 SHA（当前有效） | `4141d032f7dfc0b3c25653c8fa1eddc74e906dce` |
+| 正式 PR | https://github.com/giangnam728828-rgb/lingmou-ai-camera/pull/2（`feat/p2-x300-capability-probe` → `main`） |
+| 审计状态 | 已按 P2-AUDIT-FIX-001 修正 F-01～F-05，**待主管 AI 再次独立审计**；未合并 main，不宣称 P2 真机能力验收通过 |
 
-> 本报告的 CI 与 Artifact 数据对应功能提交 `8338e43`。后续仅文档/交付报告的提交不改变代码与 APK 产物，其检查结果以 PR 的 Checks 与交付消息为准。
+> **版本说明（重要）**：本报告第 4、5 节中的 CI / Artifact / APK 数据为**初版诊断 APK（P2-AUDIT-FIX-001 修正前，功能提交 `8338e43`）**，仅作历史记录，**不得用于真机验收**。修正后的诊断 APK（当前有效版本）见第 8 节（提交 `4141d03`，APK SHA-256 `40f15aef…`）。真机验证必须使用修正后的 APK。
+
+> 本报告记录的 CI 与 Artifact 数据对应各自列出的代码提交；后续仅文档/交付报告的提交不改变代码与 APK 产物，其检查结果以 PR #2 的 Checks 为准。
 
 ---
 
@@ -125,7 +128,7 @@ Compose 单页（可滚动）包含：隐私与离线说明、权限与扫描、
 
 ---
 
-## 5. CI 验证与 Artifact
+## 5. CI 验证与 Artifact（初版，修正前，功能提交 8338e43）
 
 功能提交 `8338e4324daf23cff65bbb2638e68798d8b8bbf5` 的 push 运行：
 
@@ -210,8 +213,71 @@ Artifact 压缩包 SHA-256：`lingmou-camera-probe-debug-apk` zip = `26a4aa26c84
 
 ---
 
-## 8. 审计与合并状态
+## 8. P2-AUDIT-FIX-001 修正记录（当前有效版本）
+
+### 8.1 修正提交与 CI
+
+- 修正提交：`4141d032f7dfc0b3c25653c8fa1eddc74e906dce`（`fix(p2): correct camera2 key matching, AF monitoring, timeout cleanup and size caps`）
+- 父提交：`488b8ae3758a1b49ec42be8c9c9e121779b7cf05`；分支：`feat/p2-x300-capability-probe`；PR #2 保持 open、未合并
+- 修改文件：`camera-probe/src/main/**`（`CameraRuntimeTester.kt`、`CapabilityMapper.kt`、`TimeoutRaceGuard.kt` 新增、`ProbeModels.kt`、`ProbeMarkdown.kt`、`ProbeController.kt`）与 `camera-probe/src/test/**`（`CapabilityMapperTest.kt`、`ProbeReportSerializationTest.kt`、`ProbeMarkdownTest.kt`、`TestFixtures.kt`、`TimeoutRaceGuardTest.kt` 新增）；未修改 `app/**`、Gradle/Kotlin/依赖版本、`main`、Secret Scan
+- CI（修正提交 `4141d03`）：
+
+| 工作流 | 事件 | 运行编号 | 结果 |
+|---|---|---|---|
+| Android CI | pull_request | `52906494923` | success（步骤 6/7/8/9/10 均成功） |
+| Android CI | push | `52906488929` | success |
+| Secret Scan | pull_request | `52906494919` | success |
+| Secret Scan | push | `52906488914` | success |
+
+PR 必需检查 `build`、`gitleaks` 均通过。
+
+### 8.2 修正内容
+
+| 编号 | 修正内容 |
+|---|---|
+| F-01 | Camera2 Key 名称比较改用 `key.name` 返回的规范名（`android.sensor.sensitivity`、`android.sensor.exposureTime`、`android.control.aeMode`、`android.control.afMode`、`android.control.afTrigger`、`android.control.mode`、`android.flash.mode`），不再使用大写 Java 常量名。`CapabilityMapper.hasManualExposureRequestKeys()` 改按规范名匹配；`availableKeys()` 返回设备上报的规范名集合；`setIfAvailable()` 改为 `trySetKey()`，直接比较 `key.name`；可用 Key 为 `null`/读取失败/不含目标 Key 时返回未设置并记录 `requestNotSet`，绝不默认可用。`requestValues` 仅记录真正成功 `builder.set` 的参数；`requestStatus` 记录 `applied` / `not_set (...)` / `set_failed (...)`，请求被拒绝记录 `operation:* = request_rejected (...)`；`notes` 对应 `requestNotSet:` / `requestSetFailed:` / `requestRejected:`。AF 测试检查并记录 `android.control.afMode`、`android.control.afTrigger` 的设置条件；手动曝光检查 `android.sensor.sensitivity`、`android.sensor.exposureTime`、`android.control.aeMode`。 |
+| F-02 | AF 触发改为一次性：重复预览请求不设置 `CONTROL_AF_TRIGGER`；`CONTROL_AF_TRIGGER=START` 仅通过单次 `session.capture()` 发送一次；触发后由持续运行的重复请求回调持续收集 `CaptureResult.CONTROL_AF_STATE` 序列；AF 完成只接受触发后收到的 `CaptureResult` 中的 `FOCUSED_LOCKED` / `NOT_FOCUSED_LOCKED`；状态区分 `success`（FOCUSED_LOCKED）、`failed`（NOT_FOCUSED_LOCKED）、`continuous_scanning`（连续 AF 模式观察到扫描状态但未锁定，未声称锁定）、`timeout`（无终态/无结果）；`notes` 记录 `deviceAfModes`、`selectedAfMode`、`continuousOnlyDevice`、`observedAfStates`、`previewRepeatingRequestContainsAfTrigger=false`、`afTriggerIssuedAsSingleCapture=true`。 |
+| F-03 | 新增 `TimeoutRaceGuard`：等待线程超时/失败时调用 `abandon()`，若回调已提前交付资源则由等待线程关闭，后续迟到回调返回 `closeNow=true` 并由回调立即关闭；`openCamera()` 超时后迟到的 `onOpened()` 立即关闭 `CameraDevice`；`createSession()` 超时后迟到的 `onConfigured()` 立即关闭 `CameraCaptureSession`；并处理 `onError`/`onConfigureFailed` 后的迟到回调与重复回调。`TimeoutRaceGuardTest` 含 500 次并发竞态测试，验证资源恰好关闭一次。 |
+| F-04 | JPEG 测试尺寸必须 ≤12MP、预览必须 ≤2.5MP：所有公布尺寸都超过上限时选择函数返回 `null`，不再回退到最小超限尺寸；运行时测试返回 `not_executed`（`errorType=SizeCapExceeded`）并在 message/notes 写入实际公布尺寸与原因；RAW 保持 32MP 上限。新增 12MP / 2.5MP / 32MP 精确边界（恰好等于上限允许、+1 像素拒绝）与全超限返回 null 的单元测试。 |
+| F-05 | 手动曝光 success 判定要求：CaptureResult 实际 `SENSOR_SENSITIVITY` 与 `SENSOR_EXPOSURE_TIME` 均存在且等于请求值、且实际 `CONTROL_AE_MODE` 为 `OFF`；任一缺失/AE 未关闭/不匹配均记 `failed`（区分 `ManualAeModeNotOff` / `ManualResultMissing` / `ManualExposureMismatch`）。测试结束发送 `CONTROL_AE_MODE=ON` 恢复请求，并在 `requestStatus`（`restoreRequest:*`、`restoreResult:*`）与 `notes`（`aeRestoreRequest:`、`aeRestoreResult: actualControlAeMode=...; acknowledged=...`）同时记录请求应用情况与实际恢复结果。 |
+
+### 8.3 修正版诊断 APK 与 Artifact（当前有效）
+
+CI 运行：Android CI **`52906494923`**（PR 事件，success）；运行页面：https://github.com/giangnam728828-rgb/lingmou-ai-camera/actions/runs/52906494923
+
+| Artifact | ID | 压缩包大小 | 到期时间（UTC） | 内容 |
+|---|---|---|---|---|
+| `lingmou-camera-probe-debug-apk` | `18305532041` | 8,513,964 字节 | 2027-01-14 05:12:00 | `camera-probe-debug.apk`（24,520,882 字节） |
+| `camera-probe-test-lint-reports` | `18305921221` | 37,870 字节 | 2027-01-14 05:12:01 | 诊断单测 XML/HTML、Lint HTML/TXT |
+| `lingmou-debug-apks` | `18305946127` | 9,214,379 字节 | 2027-01-14 05:11:57 | 正式 APP APK 与测试 APK（原 Artifact 正常） |
+| `test-lint-reports` | `18306045989` | 30,197 字节 | 2027-01-14 05:11:59 | 正式 APP 单测与 Lint 报告 |
+
+**修正版 APK 实测**（从 Artifact `18305532041` 解压）：
+
+| 文件 | 大小（字节） | SHA-256 |
+|---|---|---|
+| `camera-probe-debug.apk` | 24,520,882 | `40f15aef571faffdcd371f344ea03162bb87f7d0ee57e0c3c2ce88d66df68e66` |
+
+- 修正版 Artifact 压缩包 SHA-256：`4ce85cf22c17197b673fef3fdc02f5726ccd767f5426326de5fcc71e68b1e323`（`camera-probe-test-lint-reports` zip = `aeb6cdd66ad40c275cf77819d97b40a403733315ec00cc100ca88f0797ce1de0`）
+- 下载：`gh run download 52906494923 -n lingmou-camera-probe-debug-apk`；API：`GET https://api.github.com/repos/giangnam728828-rgb/lingmou-ai-camera/actions/artifacts/18305532041/zip`
+- `aapt2` 实测：包名 `com.lingmou.aicamera.probe`、versionCode 1 / 0.1.0、minSdk 30 / targetSdk 35、应用名“灵眸相机能力诊断”、权限仅 `CAMERA`（无 `INTERNET`）
+- CI 测试结果（Artifact `18305921221` 实测）：诊断模块单元测试 **36 条全部通过**（CapabilityMapper 14、JsonWriter 5、ProbeMarkdown 4、ProbeReportSerialization 8、TimeoutRaceGuard 5），0 失败 / 0 跳过 / 0 错误；诊断模块 Lint `0 errors, 1 warning`（`OldTargetApi`，非阻塞）；正式 APP 单测 1 条通过、Lint `0 errors, 28 warnings`
+- 本地同命令验证：exit 0，131 actionable tasks；诊断模块单测 36/36；诊断 Lint `No issues found`；`:app` 0 文件变更
+
+### 8.4 旧 APK 与修正版 APK 对照（防止误用）
+
+| 版本 | 提交 | CI 运行 | Artifact（ID / 压缩包大小） | APK 大小（字节） | APK SHA-256 | 诊断单测 | 状态 |
+|---|---|---|---|---|---|---|---|
+| 初版（修正前，勿用于真机验收） | `8338e43` | `52904086629` | `18303229949` / 8,500,450 | 24,488,114 | `8c2063a318d37f473b7ddcac22e58a9ddb29e467872c0c93a2b8d5a22c0a5f7e` | 25 | 已被修正版取代 |
+| **修正版（当前有效）** | `4141d03` | `52906494923`（PR）/ `52906488929`（push） | `18305532041` / 8,513,964 | 24,520,882 | `40f15aef571faffdcd371f344ea03162bb87f7d0ee57e0c3c2ce88d66df68e66` | 36 | 等待主管 AI 再次审计 |
+
+> 两版 APK 均由各自 CI 运行重新构建；debug keystore 每次运行自动生成，哈希不同属正常现象。真机检测必须使用修正版 APK（SHA-256 `40f15aef571faffdcd371f344ea03162bb87f7d0ee57e0c3c2ce88d66df68e66`）。真机未执行项目仍与第 6 节相同，全部未验证。
+
+---
+
+## 9. 审计与合并状态
+
 
 - 代码与文档提交在 `feat/p2-x300-capability-probe`，PR 目标为 `main`；`main` 未被直接修改，PR 未合并。
-- 状态：**待主管 AI 审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
-- 只有取得真实 vivo X300 Pro 导出的诊断报告并经主管 AI 审计通过后，才允许进入 P3 Camera2 正式引擎开发。
+- 状态：已按 P2-AUDIT-FIX-001 修正 F-01～F-05，**待主管 AI 再次独立审计**；编码 AI 不自行合并，不宣称 P2 验收通过。
+- 只有取得真实 vivo X300 Pro 导出的诊断报告（使用修正版 APK）并经主管 AI 审计通过后，才允许进入 P3 Camera2 正式引擎开发。
