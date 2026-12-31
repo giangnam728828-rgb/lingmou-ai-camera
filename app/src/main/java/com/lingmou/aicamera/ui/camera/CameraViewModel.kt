@@ -13,6 +13,7 @@ import com.lingmou.aicamera.camera.CaptureOutcome
 import com.lingmou.aicamera.camera.FocusUiState
 import com.lingmou.aicamera.camera.LensFacing
 import com.lingmou.aicamera.camera.PhysicalRouteResult
+import com.lingmou.aicamera.camera.PreviewTransformCalculator
 import com.lingmou.aicamera.camera.SizeI
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.update
 data class CameraUiState(
     val state: CameraState = CameraState.NO_PERMISSION,
     val hasPermission: Boolean = false,
+    val displayRotationDegrees: Int = 0,
     val cameraId: String? = null,
     val lensFacing: LensFacing = LensFacing.BACK,
     val canSwitchCamera: Boolean = false,
@@ -195,6 +197,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPreviewSurfaceDestroyed() {
         engine.detachPreviewSurface()
+    }
+
+    fun onPreviewViewportChanged(width: Int, height: Int) {
+        engine.updatePreviewViewport(width, height)
+    }
+
+    fun onDisplayRotationChanged(degrees: Int) {
+        val normalized = PreviewTransformCalculator.normalizeDegrees(degrees)
+        if (_uiState.value.displayRotationDegrees != normalized) {
+            _uiState.update { it.copy(displayRotationDegrees = normalized) }
+        }
+        engine.updateDisplayRotation(normalized)
     }
 
     fun takePhoto() {

@@ -58,6 +58,9 @@ class Camera2Engine(
     private var started = false
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
+    private var previewViewportWidth = 0
+    private var previewViewportHeight = 0
+    private var displayRotationOverride: Int? = null
     private var catalog: CameraCatalog = CameraCatalog(null, null, emptyList())
     private var capabilities: CameraCapabilities? = null
     private var currentFacing: LensFacing = LensFacing.BACK
@@ -181,6 +184,17 @@ class Camera2Engine(
         }
     }
 
+    override fun updateDisplayRotation(degrees: Int) = runOnCamera {
+        displayRotationOverride = PreviewTransformCalculator.normalizeDegrees(degrees)
+    }
+
+    override fun updatePreviewViewport(width: Int, height: Int) = runOnCamera {
+        if (width > 0 && height > 0) {
+            previewViewportWidth = width
+            previewViewportHeight = height
+        }
+    }
+
     override fun switchCamera() = runOnCamera {
         if (physicalRouteRunning) {
             postMessage("物理摄像头路由测试进行中，请稍后再切换摄像头")
@@ -295,29 +309,42 @@ class Camera2Engine(
         applyControlsToBuilder(builder, caps)
 
         val active = caps.activeArray
-        if (active != null && caps.supportsTouchFocusRegions) {
-            val sensorPoint = TouchFocusMapper.mapToSensor(
-                point = NormalizedPoint(normalizedX, normalizedY),
-                activeArray = active,
+        val preview = previewSize
+        if (active != null && caps.supportsTouchFocusRegions && preview != null) {
+            // Use the same display transform as CameraPreview; invert it to get raw buffer coords.
+            val transform = PreviewTransformCalculator.compute(
+                viewWidth = previewViewportWidth,
+                viewHeight = previewViewportHeight,
+                bufferWidth = preview.width,
+                bufferHeight = preview.height,
                 sensorOrientation = caps.sensorOrientation,
                 displayRotationDegrees = displayRotationDegrees(),
                 frontFacing = caps.lensFacing == LensFacing.FRONT,
             )
-            val rect = TouchFocusMapper.focusRect(sensorPoint, active)
-            val metering = MeteringRectangle(
-                Rect(rect.left, rect.top, rect.right, rect.bottom),
-                MeteringRectangle.METERING_WEIGHT_MAX,
+            val sensorPoint = transform?.viewToSensor(
+                Point2D(
+                    normalizedX.coerceIn(0f, 1f) * previewViewportWidth,
+                    normalizedY.coerceIn(0f, 1f) * previewViewportHeight,
+                ),
+                active,
             )
-            if (caps.maxAfRegions > 0 && caps.availableRequestKeys.contains(CaptureRequest.CONTROL_AF_REGIONS.name)) {
-                try {
-                    builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(metering))
-                } catch (_: Throwable) {
+            if (sensorPoint != null) {
+                val rect = TouchFocusMapper.focusRect(sensorPoint, active)
+                val metering = MeteringRectangle(
+                    Rect(rect.left, rect.top, rect.right, rect.bottom),
+                    MeteringRectangle.METERING_WEIGHT_MAX,
+                )
+                if (caps.maxAfRegions > 0 && caps.availableRequestKeys.contains(CaptureRequest.CONTROL_AF_REGIONS.name)) {
+                    try {
+                        builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(metering))
+                    } catch (_: Throwable) {
+                    }
                 }
-            }
-            if (caps.maxAeRegions > 0 && caps.availableRequestKeys.contains(CaptureRequest.CONTROL_AE_REGIONS.name)) {
-                try {
-                    builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(metering))
-                } catch (_: Throwable) {
+                if (caps.maxAeRegions > 0 && caps.availableRequestKeys.contains(CaptureRequest.CONTROL_AE_REGIONS.name)) {
+                    try {
+                        builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(metering))
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
@@ -434,6 +461,9 @@ class Camera2Engine(
             val result = PhysicalRouteResult(
                 physicalCameraId = physicalCameraId,
                 status = PhysicalRouteStatus.UNSUPPORTED,
+                failureStage = "validation",
+                failureType = "PhysicalCameraIdNotDeclared",
+                explicitUnsupported = true,
                 error = "physical camera id not declared by the current logical camera",
             )
             updateRouteResult(result)
@@ -969,6 +999,7 @@ class Camera2Engine(
     }
 
     private fun displayRotationDegrees(): Int {
+        displayRotationOverride?.let { return it }
         val rotation = try {
             val dm = appContext.getSystemService(DisplayManager::class.java)
             dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
@@ -987,9 +1018,9 @@ class Camera2Engine(
         val sensor = caps.sensorOrientation
         val device = displayRotationDegrees()
         return if (caps.lensFacing == LensFacing.FRONT) {
-            TouchFocusMapper.normalizeDegrees(sensor + device)
+            PreviewTransformCalculator.normalizeDegrees(sensor + device)
         } else {
-            TouchFocusMapper.normalizeDegrees(sensor - device)
+            PreviewTransformCalculator.normalizeDegrees(sensor - device)
         }
     }
 

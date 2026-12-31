@@ -6,8 +6,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.provider.Settings
+import android.view.Display
+import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -36,6 +39,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingmou.aicamera.R
 import com.lingmou.aicamera.camera.CameraState
 import com.lingmou.aicamera.camera.FocusUiState
+import com.lingmou.aicamera.camera.LensFacing
 import com.lingmou.aicamera.camera.PhysicalRouteResult
 import com.lingmou.aicamera.camera.PhysicalRouteStatus
 
@@ -86,10 +92,15 @@ fun CameraScreen(viewModel: CameraViewModel) {
     }
     var debugExpanded by remember { mutableStateOf(false) }
     val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+    val displayRotationDegrees = rememberDisplayRotationDegrees()
+    LaunchedEffect(displayRotationDegrees) {
+        viewModel.onDisplayRotationChanged(displayRotationDegrees)
+    }
 
     CameraScreenContent(
         state = state,
         isPortrait = isPortrait,
+        displayRotationDegrees = displayRotationDegrees,
         onRequestPermission = {
             if (hasPermission()) {
                 viewModel.onPermissionResult(true)
@@ -100,6 +111,7 @@ fun CameraScreen(viewModel: CameraViewModel) {
         onOpenSettings = { openAppSettings(context) },
         onSurfaceAvailable = viewModel::onPreviewSurfaceAvailable,
         onSurfaceDestroyed = viewModel::onPreviewSurfaceDestroyed,
+        onPreviewViewportChanged = viewModel::onPreviewViewportChanged,
         onTapPreview = viewModel::focusAt,
         onShutter = viewModel::takePhoto,
         onSwitchCamera = viewModel::switchCamera,
@@ -127,10 +139,12 @@ private fun openAppSettings(context: Context) {
 fun CameraScreenContent(
     state: CameraUiState,
     isPortrait: Boolean = true,
+    displayRotationDegrees: Int = 0,
     onRequestPermission: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onSurfaceAvailable: (SurfaceTexture) -> Unit = {},
     onSurfaceDestroyed: () -> Unit = {},
+    onPreviewViewportChanged: (Int, Int) -> Unit = { _, _ -> },
     onTapPreview: (Float, Float) -> Unit = { _, _ -> },
     onShutter: () -> Unit = {},
     onSwitchCamera: () -> Unit = {},
@@ -150,8 +164,10 @@ fun CameraScreenContent(
         CameraCaptureScreen(
             state = state,
             isPortrait = isPortrait,
+            displayRotationDegrees = displayRotationDegrees,
             onSurfaceAvailable = onSurfaceAvailable,
             onSurfaceDestroyed = onSurfaceDestroyed,
+            onPreviewViewportChanged = onPreviewViewportChanged,
             onTapPreview = onTapPreview,
             onShutter = onShutter,
             onSwitchCamera = onSwitchCamera,
@@ -215,8 +231,10 @@ private fun PermissionScreen(
 private fun CameraCaptureScreen(
     state: CameraUiState,
     isPortrait: Boolean,
+    displayRotationDegrees: Int,
     onSurfaceAvailable: (SurfaceTexture) -> Unit,
     onSurfaceDestroyed: () -> Unit,
+    onPreviewViewportChanged: (Int, Int) -> Unit,
     onTapPreview: (Float, Float) -> Unit,
     onShutter: () -> Unit,
     onSwitchCamera: () -> Unit,
@@ -230,10 +248,6 @@ private fun CameraCaptureScreen(
     // Keep TextureView attached during startup/opening/switch/recovery so the camera gets a real
     // preview surface; only remove it in ERROR (where the error card/recovery flow takes over).
     val previewActive = state.state != CameraState.ERROR
-    val previewAspect = state.previewSize?.let { size ->
-        if (isPortrait) size.height.toFloat() / size.width.toFloat()
-        else size.width.toFloat() / size.height.toFloat()
-    } ?: if (isPortrait) 3f / 4f else 4f / 3f
 
     Box(
         modifier = Modifier
@@ -244,9 +258,7 @@ private fun CameraCaptureScreen(
         // Preview area: aspect-correct box centered on screen, tap-to-focus coordinates are relative to it.
         Box(
             modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .aspectRatio(previewAspect.coerceIn(0.35f, 3f))
+                .fillMaxSize()
                 .testTag("preview-container")
                 .pointerInput(state.state) {
                     detectTapGestures { offset ->
@@ -263,8 +275,13 @@ private fun CameraCaptureScreen(
             if (previewActive) {
                 CameraPreview(
                     modifier = Modifier.fillMaxSize(),
+                    previewSize = state.previewSize,
+                    sensorOrientation = state.capabilities?.sensorOrientation ?: 90,
+                    displayRotationDegrees = displayRotationDegrees,
+                    frontFacing = state.lensFacing == LensFacing.FRONT,
                     onSurfaceAvailable = onSurfaceAvailable,
                     onSurfaceDestroyed = onSurfaceDestroyed,
+                    onViewportSizeChanged = onPreviewViewportChanged,
                 )
                 if (state.state != CameraState.PREVIEWING && state.state != CameraState.CAPTURING) {
                     Box(
@@ -533,6 +550,37 @@ fun physicalRouteText(result: PhysicalRouteResult): String = buildString {
         result.jpegHeight?.let { h -> append(" · ${w}x$h") }
     }
     result.error?.let { append(" · ").append(it) }
+}
+
+@Composable
+private fun rememberDisplayRotationDegrees(): Int {
+    val context = LocalContext.current
+    fun read(): Int = try {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val rotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        when (rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    } catch (_: Throwable) {
+        0
+    }
+    var degrees by remember { mutableStateOf(read()) }
+    DisposableEffect(context) {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) degrees = read()
+            }
+        }
+        dm?.registerDisplayListener(listener, null)
+        onDispose { dm?.unregisterDisplayListener(listener) }
+    }
+    return degrees
 }
 
 private fun routeColor(status: PhysicalRouteStatus): Color = when (status) {

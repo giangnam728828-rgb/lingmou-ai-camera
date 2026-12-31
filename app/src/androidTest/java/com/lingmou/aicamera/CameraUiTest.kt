@@ -181,8 +181,28 @@ class CameraUiTest {
         val state = previewingState().copy(
             physicalCameraIds = listOf("2", "3", "4"),
             physicalRouteResults = mapOf(
-                "2" to PhysicalRouteResult("2", PhysicalRouteStatus.SUCCESS, true, true, true, true, 4096, 3072, 1000L, "/tmp/2.jpg", true),
-                "3" to PhysicalRouteResult("3", PhysicalRouteStatus.UNSUPPORTED, error = "session configure failed"),
+                "2" to PhysicalRouteResult(
+                    physicalCameraId = "2",
+                    status = PhysicalRouteStatus.SUCCESS,
+                    attempted = true,
+                    sessionConfigured = true,
+                    previewFrameObserved = true,
+                    jpegCaptured = true,
+                    jpegSaved = true,
+                    jpegWidth = 4096,
+                    jpegHeight = 3072,
+                    jpegBytes = 1000L,
+                    savedPath = "/tmp/2.jpg",
+                    physicalResultPresent = true,
+                ),
+                "3" to PhysicalRouteResult(
+                    physicalCameraId = "3",
+                    status = PhysicalRouteStatus.FAILED,
+                    attempted = true,
+                    failureStage = "session_configure",
+                    failureType = "SessionConfigureFailed",
+                    error = "session configure failed",
+                ),
                 "4" to PhysicalRouteResult("4"),
             ),
         )

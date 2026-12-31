@@ -22,7 +22,12 @@ import com.lingmou.aicamera.media.PhotoSaver
  * .setPhysicalCameraId(physicalId), waits for a real preview CaptureResult, captures a JPEG, saves
  * it to app-private storage and checks TotalCaptureResult physical camera results.
  *
- * Every step has a timeout; finish() is idempotent and releases all resources on the camera thread.
+ * Failure classification is evidence based:
+ * - API argument / unsupported-operation exceptions (IllegalArgumentException,
+ *   UnsupportedOperationException) are recorded as explicit unsupported evidence (UNSUPPORTED).
+ * - Session onConfigureFailed, open failures, timeouts and capture/save failures are FAILED, with
+ *   the original failure stage, exception/error type and message preserved.
+ * - SUCCESS requires session + preview frame + JPEG + saved file + physical CaptureResult evidence.
  */
 class PhysicalRouteTester(
     private val manager: CameraManager,
@@ -36,6 +41,7 @@ class PhysicalRouteTester(
 ) {
     private val handler = cameraThread.handler
     private var finished = false
+    private var attempted = false
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
@@ -44,7 +50,6 @@ class PhysicalRouteTester(
     private val timeouts = mutableListOf<Runnable>()
 
     private var sessionConfigured = false
-    private var configureFailed = false
     private var previewFrameObserved = false
     private var jpegCaptured = false
     private var jpegSaved = false
@@ -54,19 +59,45 @@ class PhysicalRouteTester(
     private var savedPath: String? = null
     private var physicalResultPresent = false
     private var physicalResultIds: List<String> = emptyList()
+    private var explicitUnsupported = false
+    private var failureStage: String? = null
+    private var failureType: String? = null
     private var error: String? = null
 
     private var stillRequested = false
 
     fun run() {
-        val overall = Runnable { finish(error ?: "physical route test timeout") }
+        attempted = true
+        val overall = Runnable { fail("timeout", "Timeout", error ?: "physical route test timeout") }
         timeouts += overall
         handler.postDelayed(overall, OVERALL_TIMEOUT_MS)
         openCamera()
     }
 
     fun cancel() {
-        finish(error = "physical route test cancelled")
+        fail("cancelled", "Cancelled", "physical route test cancelled")
+    }
+
+    private fun isExplicitUnsupported(t: Throwable): Boolean =
+        t is IllegalArgumentException || t is UnsupportedOperationException
+
+    private fun recordFailure(
+        stage: String,
+        type: String,
+        message: String,
+        unsupported: Boolean = false,
+    ) {
+        if (failureStage == null) {
+            failureStage = stage
+            failureType = type
+        }
+        if (message.isNotBlank()) error = message
+        if (unsupported) explicitUnsupported = true
+    }
+
+    private fun fail(stage: String, type: String, message: String, unsupported: Boolean = false) {
+        recordFailure(stage, type, message, unsupported)
+        finish()
     }
 
     // Caller (Camera2Engine) verifies CAMERA permission before starting the test and cancels on revoke.
@@ -78,7 +109,7 @@ class PhysicalRouteTester(
             if (finished) return@Runnable
             val late = guard.abandon()
             late?.close()
-            finish(error = "openCamera timeout")
+            fail("open", "Timeout", "openCamera timeout")
         }
         timeouts += timeout
         handler.postDelayed(timeout, OPEN_TIMEOUT_MS)
@@ -105,18 +136,25 @@ class PhysicalRouteTester(
 
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    if (!finished) finish(error = "camera disconnected")
+                    if (!finished) fail("open", "CameraDisconnected", "camera disconnected")
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    if (!finished) finish(error = "camera error=$error")
+                    if (!finished) fail("open", "CameraDeviceError", "camera error=$error")
                 }
             }, handler)
         } catch (t: Throwable) {
             val late = guard.abandon()
             late?.close()
-            finish(error = "openCamera error: ${t.javaClass.simpleName}: ${t.message}")
+            // A logical camera that already works being unable to open again is a runtime failure,
+            // not evidence that the physical route is unsupported.
+            fail(
+                "open",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "openCamera error: ${t.javaClass.simpleName}: ${t.message}",
+                unsupported = false,
+            )
         }
     }
 
@@ -124,7 +162,11 @@ class PhysicalRouteTester(
         val imageReader = try {
             ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2)
         } catch (t: Throwable) {
-            finish(error = "ImageReader error: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "preview_setup",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "ImageReader error: ${t.javaClass.simpleName}: ${t.message}",
+            )
             return
         }
         reader = imageReader
@@ -135,8 +177,12 @@ class PhysicalRouteTester(
             jpegConfig.setPhysicalCameraId(physicalId)
             listOf(previewConfig, jpegConfig)
         } catch (t: Throwable) {
-            configureFailed = true
-            finish(error = "physical OutputConfiguration rejected: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "output_configuration",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "physical OutputConfiguration rejected: ${t.javaClass.simpleName}: ${t.message}",
+                unsupported = isExplicitUnsupported(t),
+            )
             return
         }
         val guard = ResourceRaceGuard<CameraCaptureSession>()
@@ -145,8 +191,7 @@ class PhysicalRouteTester(
             if (finished) return@Runnable
             val late = guard.abandon()
             late?.close()
-            configureFailed = true
-            finish(error = "session configure timeout")
+            fail("session_configure", "Timeout", "session configure timeout")
         }
         timeouts += timeout
         handler.postDelayed(timeout, SESSION_TIMEOUT_MS)
@@ -173,8 +218,14 @@ class PhysicalRouteTester(
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
                 session.close()
-                configureFailed = true
-                finish(error = "session configure failed for physical camera $physicalId")
+                // onConfigureFailed alone is NOT proof that the device/HAL lacks physical route
+                // support; record it as a normal session configuration failure (FAILED).
+                fail(
+                    "session_configure",
+                    "SessionConfigureFailed",
+                    "session configure failed (onConfigureFailed) for physical camera $physicalId",
+                    unsupported = false,
+                )
             }
         }
         try {
@@ -188,8 +239,12 @@ class PhysicalRouteTester(
         } catch (t: Throwable) {
             val late = guard.abandon()
             late?.close()
-            configureFailed = t is IllegalArgumentException || t is UnsupportedOperationException
-            finish(error = "createCaptureSession: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "session_create",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "createCaptureSession: ${t.javaClass.simpleName}: ${t.message}",
+                unsupported = isExplicitUnsupported(t),
+            )
         }
     }
 
@@ -206,13 +261,21 @@ class PhysicalRouteTester(
                 set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
             }
         } catch (t: Throwable) {
-            finish(error = "preview request error: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "preview",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "preview request error: ${t.javaClass.simpleName}: ${t.message}",
+            )
             return
         }
         val repeating = try {
             builder.build()
         } catch (t: Throwable) {
-            finish(error = "preview request build error: ${t.message}")
+            fail(
+                "preview",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "preview request build error: ${t.javaClass.simpleName}: ${t.message}",
+            )
             return
         }
         imageReader.setOnImageAvailableListener({ reader ->
@@ -227,7 +290,7 @@ class PhysicalRouteTester(
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
                 if (bytes.isEmpty()) {
-                    finish(error = "empty JPEG image")
+                    fail("capture", "EmptyJpeg", "empty JPEG image")
                     return@setOnImageAvailableListener
                 }
                 jpegCaptured = true
@@ -239,16 +302,30 @@ class PhysicalRouteTester(
                     try {
                         val file = photoSaver.saveDebugJpeg(bytes, fileName)
                         cameraThread.post {
-                            jpegSaved = true
-                            savedPath = file.absolutePath
-                            maybeFinishAfterEvidence()
+                            if (!finished) {
+                                jpegSaved = true
+                                savedPath = file.absolutePath
+                                maybeFinishAfterEvidence()
+                            }
                         }
                     } catch (t: Throwable) {
-                        cameraThread.post { finish(error = "jpeg save failed: ${t.message}") }
+                        cameraThread.post {
+                            if (!finished) {
+                                fail(
+                                    "save",
+                                    t.javaClass.simpleName.ifBlank { "Throwable" },
+                                    "jpeg save failed: ${t.javaClass.simpleName}: ${t.message}",
+                                )
+                            }
+                        }
                     }
                 }, "lingmou-route-save").start()
             } catch (t: Throwable) {
-                finish(error = "jpeg read failed: ${t.message}")
+                fail(
+                    "capture",
+                    t.javaClass.simpleName.ifBlank { "Throwable" },
+                    "jpeg read failed: ${t.javaClass.simpleName}: ${t.message}",
+                )
             } finally {
                 image.close()
             }
@@ -273,19 +350,31 @@ class PhysicalRouteTester(
                 failure: CaptureFailure,
             ) {
                 if (!finished && !previewFrameObserved) {
-                    finish(error = "preview capture failed reason=${failure.reason}")
+                    fail(
+                        "preview",
+                        "CaptureFailed",
+                        "preview capture failed reason=${failure.reason} frame=${failure.frameNumber}",
+                    )
                 }
             }
         }
         try {
             session.setRepeatingRequest(repeating, previewCallback, handler)
         } catch (t: Throwable) {
-            finish(error = "setRepeatingRequest failed: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "preview",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "setRepeatingRequest failed: ${t.javaClass.simpleName}: ${t.message}",
+            )
             return
         }
         val frameTimeout = Runnable {
             if (!finished && !previewFrameObserved) {
-                finish(error = "no preview CaptureResult from physical output within timeout")
+                fail(
+                    "preview",
+                    "Timeout",
+                    "no preview CaptureResult from physical output within timeout",
+                )
             }
         }
         timeouts += frameTimeout
@@ -311,7 +400,11 @@ class PhysicalRouteTester(
                 set(CaptureRequest.JPEG_ORIENTATION, 0)
             }
         } catch (t: Throwable) {
-            finish(error = "still request error: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "capture",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "still request error: ${t.javaClass.simpleName}: ${t.message}",
+            )
             return
         }
         val callback = object : CameraCaptureSession.CaptureCallback() {
@@ -329,12 +422,20 @@ class PhysicalRouteTester(
                 request: CaptureRequest,
                 failure: CaptureFailure,
             ) {
-                finish(error = "still capture failed reason=${failure.reason}")
+                fail(
+                    "capture",
+                    "CaptureFailed",
+                    "still capture failed reason=${failure.reason} frame=${failure.frameNumber}",
+                )
             }
         }
         val timeout = Runnable {
             if (!finished) {
-                finish(error = error ?: if (!jpegCaptured) "still capture timeout" else "missing physical camera CaptureResult")
+                fail(
+                    "capture",
+                    "Timeout",
+                    if (!jpegCaptured) "still capture timeout" else "missing physical camera CaptureResult",
+                )
             }
         }
         timeouts += timeout
@@ -342,7 +443,11 @@ class PhysicalRouteTester(
         try {
             session.capture(builder.build(), callback, handler)
         } catch (t: Throwable) {
-            finish(error = "still capture error: ${t.javaClass.simpleName}: ${t.message}")
+            fail(
+                "capture",
+                t.javaClass.simpleName.ifBlank { "Throwable" },
+                "still capture error: ${t.javaClass.simpleName}: ${t.message}",
+            )
         }
     }
 
@@ -376,10 +481,9 @@ class PhysicalRouteTester(
         }
     }
 
-    private fun finish(error: String? = null) {
+    private fun finish() {
         if (finished) return
         finished = true
-        if (error != null) this.error = error
         timeouts.forEach { handler.removeCallbacks(it) }
         timeouts.clear()
         // Any not-yet-delivered or unclaimed resources are closed exactly once here.
@@ -407,17 +511,21 @@ class PhysicalRouteTester(
         device = null
 
         val status = PhysicalRouteDecider.decide(
-            sessionConfigured = sessionConfigured,
-            previewFrameObserved = previewFrameObserved,
-            jpegCaptured = jpegCaptured,
-            jpegSaved = jpegSaved,
-            physicalResultPresent = physicalResultPresent,
-            configureFailed = configureFailed,
-            error = this.error,
+            PhysicalRouteEvidence(
+                attempted = attempted,
+                sessionConfigured = sessionConfigured,
+                previewFrameObserved = previewFrameObserved,
+                jpegCaptured = jpegCaptured,
+                jpegSaved = jpegSaved,
+                physicalResultPresent = physicalResultPresent,
+                explicitUnsupported = explicitUnsupported,
+                error = error,
+            ),
         )
         val result = PhysicalRouteResult(
             physicalCameraId = physicalId,
             status = status,
+            attempted = attempted,
             sessionConfigured = sessionConfigured,
             previewFrameObserved = previewFrameObserved,
             jpegCaptured = jpegCaptured,
@@ -428,7 +536,10 @@ class PhysicalRouteTester(
             savedPath = savedPath,
             physicalResultPresent = physicalResultPresent,
             physicalResultIds = physicalResultIds,
-            error = this.error,
+            failureStage = failureStage,
+            failureType = failureType,
+            explicitUnsupported = explicitUnsupported,
+            error = error,
         )
         onResult(result)
     }

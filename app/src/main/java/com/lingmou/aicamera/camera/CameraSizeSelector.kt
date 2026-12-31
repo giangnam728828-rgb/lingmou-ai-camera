@@ -115,55 +115,25 @@ object ZoomMath {
     }
 }
 
-data class NormalizedPoint(val x: Float, val y: Float)
 data class SensorPoint(val x: Int, val y: Int)
 
 object TouchFocusMapper {
     /**
-     * Maps a normalized tap in the upright, aspect-correct preview view to sensor active-array
-     * pixel coordinates. [displayRotationDegrees] is the display rotation (0/90/180/270), while
-     * [sensorOrientation] is SENSOR_ORIENTATION. Front-facing preview is mirrored horizontally.
+     * Maps a raw buffer pixel (sensor orientation, already un-rotated/un-mirrored by the shared
+     * PreviewTransform inverse) to sensor active-array pixel coordinates.
      */
-    fun mapToSensor(
-        point: NormalizedPoint,
+    fun bufferPointToSensor(
+        point: Point2D,
+        bufferWidth: Int,
+        bufferHeight: Int,
         activeArray: SensorRect,
-        sensorOrientation: Int,
-        displayRotationDegrees: Int,
-        frontFacing: Boolean,
-    ): SensorPoint {
-        if (!activeArray.isValid) return SensorPoint(activeArray.left, activeArray.top)
-        val nx = point.x.coerceIn(0f, 1f)
-        val ny = point.y.coerceIn(0f, 1f)
-        val rotation = normalizeDegrees(
-            if (frontFacing) sensorOrientation + displayRotationDegrees
-            else sensorOrientation - displayRotationDegrees,
-        )
-        // Inverse of the preview rotation from sensor space to upright display space.
-        var sx: Float
-        var sy: Float
-        when (rotation) {
-            90 -> {
-                sx = ny
-                sy = 1f - nx
-            }
-            180 -> {
-                sx = 1f - nx
-                sy = 1f - ny
-            }
-            270 -> {
-                sx = 1f - ny
-                sy = nx
-            }
-            else -> {
-                sx = nx
-                sy = ny
-            }
-        }
-        if (frontFacing) sx = 1f - sx
-        sx = sx.coerceIn(0f, 1f)
-        sy = sy.coerceIn(0f, 1f)
-        val x = activeArray.left + (sx * (activeArray.width - 1)).roundToInt()
-        val y = activeArray.top + (sy * (activeArray.height - 1)).roundToInt()
+    ): SensorPoint? {
+        if (bufferWidth <= 0 || bufferHeight <= 0 || !activeArray.isValid) return null
+        if (!point.x.isFinite() || !point.y.isFinite()) return null
+        val nx = (point.x / bufferWidth.toFloat()).coerceIn(0f, 1f)
+        val ny = (point.y / bufferHeight.toFloat()).coerceIn(0f, 1f)
+        val x = activeArray.left + (nx * (activeArray.width - 1)).roundToInt()
+        val y = activeArray.top + (ny * (activeArray.height - 1)).roundToInt()
         return SensorPoint(
             x = x.coerceIn(activeArray.left, activeArray.right - 1),
             y = y.coerceIn(activeArray.top, activeArray.bottom - 1),
@@ -190,10 +160,5 @@ object TouchFocusMapper {
             right = (left + boxW).coerceAtMost(activeArray.right),
             bottom = (top + boxH).coerceAtMost(activeArray.bottom),
         )
-    }
-
-    fun normalizeDegrees(degrees: Int): Int {
-        val mod = degrees % 360
-        return if (mod < 0) mod + 360 else mod
     }
 }
